@@ -14,7 +14,13 @@ import type { Session } from "./types.ts";
 type Message = { role: "user" | "agent"; at: number; text: string };
 export type Pending = { text: string; at: number };
 
-const same = (a: string, b: string) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
+// The transcript keeps a message as Claude saw it: a pasted picture's path becomes "[Image #3]".
+// Compare without pictures and paths, and let a shown copy match the start of the stored one.
+const plain = (s: string) => s.replace(/\[Image[^\]]*\]/g, " ").replace(/(^|\s)\/\S+\.(png|jpe?g|gif|webp|heic)\b/gi, " ").replace(/\s+/g, " ").trim();
+const same = (stored: string, sent: string) => {
+  const a = plain(stored), b = plain(sent);
+  return a === b || (b.length > 0 && a.includes(b)) || (b.length === 0 && /\[Image/.test(stored));
+};
 
 export function ReadView({ sessionKey, session, pending, onSeen }: {
   sessionKey: string; session: Session | undefined; pending: Pending[]; onSeen: (p: Pending) => void;
@@ -45,7 +51,11 @@ export function ReadView({ sessionKey, session, pending, onSeen }: {
 
   // A sent message shows at once; it goes when the transcript has it.
   useEffect(() => {
-    for (const p of pending) if (messages?.some((m) => m.role === "user" && m.at >= p.at - 10_000 && same(m.text, p.text))) onSeen(p);
+    for (const p of pending) {
+      const later = messages?.filter((m) => m.role === "user" && m.at >= p.at - 10_000) ?? [];
+      // Matched, or a later message is already in and a minute has passed: either way it went.
+      if (later.some((m) => same(m.text, p.text)) || (later.length && Date.now() - p.at > 60_000)) onSeen(p);
+    }
   }, [messages, pending, onSeen]);
 
   useLayoutEffect(() => {
