@@ -2,26 +2,20 @@ package dev.kkrausse.kindlecontext;
 
 import android.accessibilityservice.AccessibilityButtonController;
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.graphics.Bitmap;
 import android.graphics.Rect;
-import android.hardware.HardwareBuffer;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.Spanned;
 import android.util.Log;
-import android.view.Display;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
-
-import com.google.mlkit.vision.common.InputImage;
-import com.google.mlkit.vision.text.TextRecognition;
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -86,9 +80,7 @@ public class KindleAccessibilityService extends AccessibilityService {
         @Override
         public void run() {
             ReadingSource source = activeSource();
-            // Chrome and Kindle are read only when K is pressed.
-            if (source != null && !CHROME_PACKAGE.equals(source.packageName)
-                    && !KINDLE_PACKAGE.equals(source.packageName)) {
+            if (source != null && !CHROME_PACKAGE.equals(source.packageName)) {
                 captureCurrentTree();
             }
             mainHandler.postDelayed(this, TEXT_POLL_MS);
@@ -103,6 +95,7 @@ public class KindleAccessibilityService extends AccessibilityService {
     // When the poll last read prose from the reader on screen (0: not since the service started).
     private long lastProseCaptureAt;
     private static final long FRESH_CONTEXT_MS = 10_000;
+    private static final long SPOKEN_SETTLE_MS = 1_000;
     private AccessibilityButtonController accessibilityButtonController;
     private AccessibilityButtonController.AccessibilityButtonCallback accessibilityButtonCallback;
     private AccessibilityNodeInfo pendingCopyAction;
@@ -157,7 +150,7 @@ public class KindleAccessibilityService extends AccessibilityService {
                     return;
                 }
                 if (KINDLE_PACKAGE.equals(source.packageName)) {
-                    captureKindleOnPress(source);
+                    captureKindleOnPress();
                     return;
                 }
                 captureCurrentTree(source, root, true);
@@ -947,54 +940,35 @@ public class KindleAccessibilityService extends AccessibilityService {
     }
 
     /**
-     * Kindle shows page text only to a spoken-feedback (screen reader) service that is running when
-     * Kindle starts, and while one runs Kindle turns off tap-to-turn. So the service stays generic
-     * and reads the page from a screenshot instead: K takes one, on-device text recognition reads
-     * it, then Copy is pressed for the highlight as before.
+     * Kindle shows page text only to a spoken-feedback (screen reader) service, and while one is
+     * running it also turns off tap-to-turn. So the service is generic, and claims spoken feedback
+     * only for the moment of a K press.
      */
-    private void captureKindleOnPress(ReadingSource source) {
-        long started = SystemClock.elapsedRealtime();
-        takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
-            @Override
-            public void onSuccess(ScreenshotResult screenshot) {
-                HardwareBuffer buffer = screenshot.getHardwareBuffer();
-                Bitmap wrapped = Bitmap.wrapHardwareBuffer(buffer, screenshot.getColorSpace());
-                Bitmap page = wrapped == null ? null : wrapped.copy(Bitmap.Config.ARGB_8888, false);
-                buffer.close();
-                if (page == null) {
-                    finishKindlePress(source, "", "screenshot could not be read", started);
-                    return;
-                }
-                TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-                        .process(InputImage.fromBitmap(page, 0))
-                        .addOnSuccessListener(text -> finishKindlePress(
-                                source, PageText.fromBlocks(text.getTextBlocks()), "", started))
-                        .addOnFailureListener(error -> finishKindlePress(
-                                source, "", "text recognition failed: " + error, started));
+    private void captureKindleOnPress() {
+        setSpokenFeedback(true);
+        mainHandler.postDelayed(() -> {
+            AccessibilityNodeInfo root = readingRoot();
+            ReadingSource source = sourceFor(root == null ? null : root.getPackageName());
+            if (source != null) {
+                captureCurrentTree(source, root, true);
+                captureSelectedText(source, root);
             }
-
-            @Override
-            public void onFailure(int errorCode) {
-                finishKindlePress(source, "", "screenshot failed (error " + errorCode + ")", started);
+            setSpokenFeedback(false);
+            if (source == null || !copySelection(source, root)) {
+                openCaptureActivity(false);
             }
-        });
+        }, SPOKEN_SETTLE_MS);
     }
 
-    private void finishKindlePress(ReadingSource source, String text, String problem, long started) {
-        prepareSource(source);
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                .putString(CURRENT_TEXT_KEY, text)
-                .putString(PREVIOUS_TEXT_KEY, "")
-                .putString(HISTORY_TEXT_KEY, "[]")
-                .putString(SELECTED_TEXT_KEY, "")
-                .apply();
-        Log.i(TAG, "K over Kindle: " + (problem.isEmpty()
-                ? countWords(text) + " words read from a screenshot" : problem)
-                + " in " + (SystemClock.elapsedRealtime() - started) + " ms");
-        AccessibilityNodeInfo root = readingRoot();
-        if (root == null || !copySelection(source, root)) {
-            openCaptureActivity(false);
+    private void setSpokenFeedback(boolean spoken) {
+        AccessibilityServiceInfo info = getServiceInfo();
+        if (info == null) {
+            return;
         }
+        info.feedbackType = spoken ? AccessibilityServiceInfo.FEEDBACK_SPOKEN
+                : AccessibilityServiceInfo.FEEDBACK_GENERIC;
+        setServiceInfo(info);
+        Log.i(TAG, "Feedback type " + (spoken ? "spoken" : "generic"));
     }
 
     private void dropStaleContext(ReadingSource source, String reason) {
