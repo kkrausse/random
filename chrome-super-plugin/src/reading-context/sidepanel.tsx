@@ -52,6 +52,11 @@ function usePastedImages() {
   return { images, setImages, onPaste };
 }
 
+/** Enter sends; Shift+Enter makes a new line. Enter that confirms an IME composition does neither. */
+function sendsOnEnter(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
+  return event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing;
+}
+
 function ImageStrip({ images, onRemove }: { images: ImageAttachment[]; onRemove: (index: number) => void }) {
   if (!images.length) return null;
   return <div className="image-strip">{images.map((image, index) =>
@@ -198,7 +203,12 @@ function CaptureScreen({ settings, capture, onOpenChat, onBrowse }: {
     </div>
     <label><span>Your question</span>
       <textarea value={question} disabled={submitting} onChange={(event) => setQuestion(event.target.value)}
-        onPaste={onPaste} autoFocus placeholder="What do you want to understand? (Paste a screenshot here too.)" />
+        onPaste={onPaste} autoFocus placeholder="What do you want to understand? (Paste a screenshot here too.)"
+        onKeyDown={(event) => {
+          if (!sendsOnEnter(event)) return;
+          event.preventDefault();
+          void startChat(question);
+        }} />
     </label>
     <ImageStrip images={images} onRemove={(index) => setImages((current) => current.filter((_, i) => i !== index))} />
     <button className="primary" disabled={!canAsk || submitting} onClick={() => void startChat(question)}>Start chat</button>
@@ -486,7 +496,9 @@ function ChatScreen({ settings, capture, sessionId, initialPrompt, onPromptSent,
   }
 
   const composerKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) void sendReply();
+    if (!sendsOnEnter(event)) return;
+    event.preventDefault();
+    void sendReply();
   };
 
   return <>
