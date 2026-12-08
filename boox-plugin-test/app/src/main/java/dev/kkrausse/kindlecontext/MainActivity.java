@@ -358,10 +358,15 @@ public class MainActivity extends Activity {
         contextHelp.setPadding(0, 0, 0, dp(6));
         root.addView(contextHelp);
         addSection("NEW CHAT MODEL");
+        Spinner providerSpinner = new Spinner(this);
+        root.addView(providerSpinner, new LinearLayout.LayoutParams(-1, dp(52)));
         Spinner modelSpinner = new Spinner(this);
         root.addView(modelSpinner, new LinearLayout.LayoutParams(-1, dp(52)));
         Spinner variantSpinner = new Spinner(this);
         root.addView(variantSpinner, new LinearLayout.LayoutParams(-1, dp(52)));
+        // The model spinner lists only the picked provider's models (availableModels).
+        List<OpenCodeClient.Model> allModels = new ArrayList<>();
+        List<String> providers = new ArrayList<>();
         List<OpenCodeClient.Model> availableModels = new ArrayList<>();
         List<String> availableVariants = new ArrayList<>();
         ArrayAdapter<String> loadingModels = new ArrayAdapter<>(this,
@@ -373,6 +378,38 @@ public class MainActivity extends Activity {
         // code makes while filling them, so only a selection that follows a touch is saved.
         boolean[] modelTouched = {false};
         boolean[] variantTouched = {false};
+        boolean[] providerTouched = {false};
+        providerSpinner.setOnTouchListener((v, event) -> {
+            providerTouched[0] = true;
+            return false;
+        });
+        providerSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                if (position >= providers.size()) {
+                    return;
+                }
+                String provider = providers.get(position);
+                String savedProvider = preferences.getString(MODEL_PROVIDER_KEY, DEFAULT_MODEL_PROVIDER);
+                fillProviderModels(modelSpinner, allModels, availableModels, provider,
+                        provider.equals(savedProvider)
+                                ? preferences.getString(MODEL_ID_KEY, DEFAULT_MODEL_ID) : "");
+                if (providerTouched[0] && !provider.equals(savedProvider) && !availableModels.isEmpty()) {
+                    // A new provider starts with its first model; pick another below.
+                    OpenCodeClient.Model first = availableModels.get(0);
+                    preferences.edit()
+                            .putString(MODEL_PROVIDER_KEY, first.providerId)
+                            .putString(MODEL_ID_KEY, first.modelId)
+                            .putString(MODEL_VARIANT_KEY, "")
+                            .apply();
+                    statusView.setText("New chats will use " + selectedModelDescription(preferences) + ".");
+                }
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
         modelSpinner.setOnTouchListener((v, event) -> {
             modelTouched[0] = true;
             return false;
@@ -560,20 +597,26 @@ public class MainActivity extends Activity {
                         + "\nCache write: " + formatNumber(total.cacheWrite)
                         + String.format(java.util.Locale.US, "\nCost: $%.4f", total.cost);
                 runOnUiThread(() -> {
-                    availableModels.clear();
-                    availableModels.addAll(models);
-                    List<String> labels = new ArrayList<>();
+                    allModels.clear();
+                    allModels.addAll(models);
+                    providers.clear();
                     for (OpenCodeClient.Model model : models) {
-                        labels.add(model.name + " (" + model.providerId + "/" + model.modelId + ")");
+                        if (!providers.contains(model.providerId)) {
+                            providers.add(model.providerId);
+                        }
                     }
-                    ArrayAdapter<String> modelAdapter = new ArrayAdapter<>(this,
-                            android.R.layout.simple_spinner_item, labels);
-                    modelAdapter.setDropDownViewResource(
+                    ArrayAdapter<String> providerAdapter = new ArrayAdapter<>(this,
+                            android.R.layout.simple_spinner_item, providers);
+                    providerAdapter.setDropDownViewResource(
                             android.R.layout.simple_spinner_dropdown_item);
-                    modelSpinner.setAdapter(modelAdapter);
+                    providerSpinner.setAdapter(providerAdapter);
                     int selected = findSelectedModel(models, preferences);
-                    if (selected >= 0) {
-                        modelSpinner.setSelection(selected);
+                    String provider = selected >= 0 ? models.get(selected).providerId
+                            : providers.isEmpty() ? "" : providers.get(0);
+                    if (!provider.isEmpty()) {
+                        providerSpinner.setSelection(providers.indexOf(provider));
+                        fillProviderModels(modelSpinner, allModels, availableModels, provider,
+                                preferences.getString(MODEL_ID_KEY, DEFAULT_MODEL_ID));
                     }
                     if (!models.isEmpty() && !isSavedModel(models.get(Math.max(selected, 0)), preferences)) {
                         statusView.setText("The saved model "
@@ -1256,6 +1299,30 @@ public class MainActivity extends Activity {
         view.setPadding(0, dp(12), 0, dp(8));
         root.addView(view);
         return view;
+    }
+
+    /** Fills the model spinner with one provider's models and selects {@code modelId} if listed. */
+    private void fillProviderModels(Spinner modelSpinner, List<OpenCodeClient.Model> allModels,
+            List<OpenCodeClient.Model> availableModels, String provider, String modelId) {
+        availableModels.clear();
+        List<String> labels = new ArrayList<>();
+        int selected = 0;
+        for (OpenCodeClient.Model model : allModels) {
+            if (model.providerId.equals(provider)) {
+                if (model.modelId.equals(modelId)) {
+                    selected = availableModels.size();
+                }
+                availableModels.add(model);
+                labels.add(model.name + " (" + model.modelId + ")");
+            }
+        }
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_item, labels);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        modelSpinner.setAdapter(adapter);
+        if (!availableModels.isEmpty()) {
+            modelSpinner.setSelection(selected);
+        }
     }
 
     private static String kindleModeLabel(SharedPreferences capture) {
