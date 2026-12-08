@@ -87,3 +87,5 @@ scripts/output/
 relacon-d/target/
 !gaze-itracker/
 !gaze-itracker/**
+!wasm-term/
+!wasm-term/**
