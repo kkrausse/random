@@ -69,6 +69,13 @@ case "$(/usr/local/bin/opencode --version)" in
   *) echo "Installed OpenCode is not $VERSION" >&2; exit 1 ;;
 esac
 
+# Claude Code, which the Claude Agent provider runs (OpenCode's tools and permissions still apply).
+# Installed for the opencode user, under its home, where it updates itself. Signing in is a
+# one-time manual step (README, Claude).
+if [ ! -x "$OC_HOME/.local/bin/claude" ]; then
+  as_oc bash -c 'curl -fsSL https://claude.ai/install.sh | bash'
+fi
+
 as_oc git -C "$ROOT" init -q
 as_oc git -C "$ROOT" add .gitignore opencode.json AGENTS.md
 as_oc git -C "$ROOT" -c user.name='Palma Deploy' -c user.email='palma@localhost' \

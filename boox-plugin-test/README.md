@@ -322,6 +322,17 @@ The Pi's own `opencode` (as `pi`) no longer attaches to this server. Connect or 
 OPENCODE_SERVER_PASSWORD=<password> opencode --server http://raspberrypi.example.ts.net:41137
 ```
 
+### Claude
+
+The Claude Agent provider runs Claude Code on the Pi with your Claude plan. Claude uses OpenCode's tools and permissions, so reading chats keep the deny-by-default policy. `deploy.sh` installs Claude Code for the `opencode` user (`/var/lib/opencode/.local/bin/claude`) and the unit points `OPENCODE_CLAUDE_PATH` at it. Sign in once, on the Pi, as that user:
+
+```sh
+ssh -t your-pi 'sudo -u opencode -H /var/lib/opencode/.local/bin/claude auth login'
+ssh -t your-pi 'sudo -u opencode -H /usr/local/bin/opencode auth login claude-agent'
+```
+
+Then pick a `claude-agent/...` model in the app's `SETTINGS` or the Chrome extension.
+
 List the models the server offers for the workdir, with variants:
 
 ```sh
