@@ -12,6 +12,10 @@ android {
         targetSdk 35
         versionCode 1
         versionName "0.1"
+        // The Palma 2 is arm64; keeps ML Kit's native text recognizer to one ABI.
+        ndk {
+            abiFilters "arm64-v8a"
+        }
     }
 
     compileOptions {
@@ -22,5 +26,7 @@ android {
 
 dependencies {
     implementation "io.noties.markwon:core:4.6.2"
+    // Kindle screenshot mode: bundled, offline text recognition (KindlePageShots).
+    implementation "com.google.mlkit:text-recognition:16.0.1"
     testImplementation "junit:junit:4.13.2"
 }

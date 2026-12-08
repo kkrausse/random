@@ -522,6 +522,22 @@ public class MainActivity extends Activity {
         Button accessibility = button("ENABLE / UPDATE CAPTURE SETUP");
         accessibility.setOnClickListener(v -> openAccessibilitySetup());
         root.addView(accessibility);
+        addSection("KINDLE CAPTURE");
+        SharedPreferences capture = getSharedPreferences(KindleAccessibilityService.PREFS, MODE_PRIVATE);
+        Button kindleMode = button(kindleModeLabel(capture));
+        kindleMode.setOnClickListener(v -> {
+            boolean screenshots = KindleAccessibilityService.KINDLE_MODE_SCREENSHOTS.equals(
+                    capture.getString(KindleAccessibilityService.KINDLE_MODE_KEY, ""));
+            capture.edit().putString(KindleAccessibilityService.KINDLE_MODE_KEY, screenshots
+                    ? KindleAccessibilityService.KINDLE_MODE_SCREEN_READER
+                    : KindleAccessibilityService.KINDLE_MODE_SCREENSHOTS).apply();
+            kindleMode.setText(kindleModeLabel(capture));
+            statusView.setText("Close Kindle fully and reopen it for the change to take effect.");
+        });
+        root.addView(kindleMode);
+        root.addView(label("Screen reader: Kindle's own text, but pages turn only by swiping."
+                + "\nScreenshots: tapping works; the last pages are kept as screenshots and read"
+                + " into text on this device when K is pressed.", 13, false));
         addSection("OPENCODE");
         TextView usage = label("READING CHAT USAGE\nLoading...", 16, false);
         usage.setPadding(dp(12), dp(10), dp(12), dp(10));
@@ -1242,6 +1258,13 @@ public class MainActivity extends Activity {
         return view;
     }
 
+    private static String kindleModeLabel(SharedPreferences capture) {
+        return KindleAccessibilityService.KINDLE_MODE_SCREENSHOTS.equals(
+                capture.getString(KindleAccessibilityService.KINDLE_MODE_KEY, ""))
+                ? "MODE: SCREENSHOTS (TAP TO TURN WORKS)"
+                : "MODE: SCREEN READER (SWIPE TO TURN)";
+    }
+
     private TextView label(String text, int size, boolean bold) {
         TextView view = new TextView(this);
         view.setText(text);
@@ -1305,20 +1328,32 @@ public class MainActivity extends Activity {
         startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
     }
 
+    private static boolean listsComponent(String list, ComponentName component) {
+        if (list == null) {
+            return false;
+        }
+        for (String entry : list.split(":")) {
+            if (component.equals(ComponentName.unflattenFromString(entry.trim()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void updateAccessibilityStatus() {
         if (accessibilityStatusView == null) {
             return;
         }
         ComponentName service = new ComponentName(this, KindleAccessibilityService.class);
-        String component = service.flattenToString();
+        // Settings may hold either form ("pkg/.Class" or "pkg/pkg.Class"); see listsComponent.
         String enabledServices = Settings.Secure.getString(
                 getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
         String buttonTargets = Settings.Secure.getString(
                 getContentResolver(), "accessibility_button_targets");
         boolean accessibilityEnabled = Settings.Secure.getInt(
                 getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1;
-        boolean serviceEnabled = enabledServices != null && enabledServices.contains(component);
-        boolean buttonAssigned = buttonTargets != null && buttonTargets.contains(component);
+        boolean serviceEnabled = listsComponent(enabledServices, service);
+        boolean buttonAssigned = listsComponent(buttonTargets, service);
         accessibilityStatusView.setText("ANDROID ACCESSIBILITY: "
                 + (accessibilityEnabled ? "ON" : "OFF")
                 + "\nCAPTURE SERVICE: " + (serviceEnabled ? "ENABLED" : "DISABLED")
