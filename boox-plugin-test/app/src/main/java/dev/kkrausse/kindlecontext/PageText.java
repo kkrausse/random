@@ -7,10 +7,10 @@ import java.util.regex.Pattern;
 
 /** Turns recognized screenshot text into page prose: paragraphs kept, line-end hyphens joined. */
 final class PageText {
-    // Kindle's footer and the selection toolbar, which are on screen but not part of the book.
+    // Kindle's footer, the floating K button and the selection toolbar, which are on screen but not part of the book.
     private static final Pattern NOT_PROSE = Pattern.compile(
             "(?i)^(location \\d+ of \\d+.*|page \\d+ of \\d+.*|\\d+%|\\d+ min(s)? left in (chapter|book).*"
-                    + "|copy|highlight|note|share|search|translate|more|delete highlight)$");
+                    + "|k|copy|highlight|note|share|search|translate|more|delete highlight)$");
 
     private PageText() {
     }
