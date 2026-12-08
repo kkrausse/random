@@ -83,3 +83,5 @@ scripts/output/
 !relacon-d/
 !relacon-d/**
 relacon-d/target/
+!gaze-itracker/
+!gaze-itracker/**
