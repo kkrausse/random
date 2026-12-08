@@ -621,6 +621,9 @@ public class KindleAccessibilityService extends AccessibilityService {
         if (source == null || CHROME_PACKAGE.equals(source.packageName)) {
             return;
         }
+        if (KINDLE_PACKAGE.equals(source.packageName)) {
+            readKindleToolbarTitle(source, root);
+        }
         if (KINDLE_PACKAGE.equals(source.packageName)
                 && !containsViewId(root, "/reader_view_bookmark_container")) {
             if (onPress) {
@@ -894,6 +897,40 @@ public class KindleAccessibilityService extends AccessibilityService {
                 .putString(SELECTED_TEXT_KEY, "")
                 .putString(SOURCE_TITLE_KEY, "")
                 .putString(SOURCE_AUTHOR_KEY, "");
+    }
+
+    /**
+     * Kindle shows the open book's title in its reader toolbar while the menu is up (books opened
+     * without tapping a library cover give no other title). Sideloaded files show their file name,
+     * often "Title -- Author -- Year -- Publisher -- isbn", with '_' standing in for '.'.
+     */
+    private void readKindleToolbarTitle(ReadingSource source, AccessibilityNodeInfo root) {
+        List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(
+                KINDLE_PACKAGE + ":id/command_bar_title_bottom");
+        if (nodes.isEmpty() || nodes.get(0).getText() == null) {
+            return;
+        }
+        String shown = nodes.get(0).getText().toString().trim();
+        if (shown.isEmpty() || shown.length() > 400) {
+            return;
+        }
+        String title = shown;
+        String author = "";
+        String[] parts = shown.split(" -- ");
+        if (parts.length >= 2) {
+            title = parts[0].trim();
+            author = parts[1].replace("_ ", ". ").trim();
+        }
+        prepareSource(source);
+        SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
+        if (title.equals(preferences.getString(SOURCE_TITLE_KEY, ""))) {
+            return;
+        }
+        preferences.edit()
+                .putString(SOURCE_TITLE_KEY, title)
+                .putString(SOURCE_AUTHOR_KEY, author)
+                .apply();
+        Log.i(TAG, "Kindle toolbar title: " + title + (author.isEmpty() ? "" : " by " + author));
     }
 
     private void dropStaleContext(ReadingSource source, String reason) {
