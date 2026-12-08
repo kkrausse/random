@@ -2431,12 +2431,14 @@
     const messages = [];
     for (const item of raw) {
       if (item.type === "user") {
+        const images = (item.files || []).filter((file) => file.mime.startsWith("image/")).map((file, index) => file.name || `image ${index + 1}`);
         messages.push({
           id: item.id,
           role: "user",
           text: item.text || "",
           complete: true,
-          created: item.time?.created || 0
+          created: item.time?.created || 0,
+          ...images.length ? { images } : {}
         });
       } else if (item.type === "assistant") {
         const content = item.content || [];
@@ -2735,8 +2737,12 @@
       }))),
       getSession: (sessionId) => call(async () => sessionFromApi(await api.session.get({ sessionID: sessionId }))),
       setModel: (sessionId, model) => call(() => api.session.switchModel({ sessionID: sessionId, model: apiModel(model) })),
-      sendPrompt: (sessionId, text) => call(async () => {
-        const queued = await api.session.prompt({ sessionID: sessionId, text });
+      sendPrompt: (sessionId, text, images) => call(async () => {
+        const files = (images || []).map((image, index) => ({
+          uri: image.dataUrl,
+          name: image.name || `image-${index + 1}`
+        }));
+        const queued = await api.session.prompt({ sessionID: sessionId, text, ...files.length ? { files } : {} });
         return { messageId: queued.id };
       }),
       interrupt: (sessionId) => call(async () => {

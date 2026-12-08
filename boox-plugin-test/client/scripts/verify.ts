@@ -128,6 +128,16 @@ try {
   await client.setModel(session.id, { providerId: "mock", modelId: "mock-2" });
   check("setModel", (await client.getSession(session.id)).model?.modelId === "mock-2");
   events.length = 0;
+  // A 1x1 PNG, as a pasted screenshot would arrive.
+  const pixel = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const withImage = await client.sendPrompt(session.id, "What is in this picture?",
+    [{ dataUrl: pixel, name: "screenshot.png" }]);
+  check("sendPrompt accepts an image", withImage.messageId.startsWith("msg_"), withImage);
+  await waitFor("image reply", () => events.some((event) => event.kind === "idle"));
+  events.length = 0;
+  const imageMessage = (await client.listMessages(session.id)).find((message) => message.id === withImage.messageId);
+  check("the user message lists its image", imageMessage?.images?.[0] === "screenshot.png", imageMessage);
+
   await client.sendPrompt(session.id, "And again.");
   await waitFor("idle", () => events.some((event) => event.kind === "idle"));
   check("next reply uses the switched model", events.some((event) => event.kind === "message" && event.model.modelId === "mock-2"));
