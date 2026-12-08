@@ -14,7 +14,7 @@
 set -eu
 
 HOST="${PALMA_SERVER_HOST:-your-pi}"
-VERSION="${OPENCODE_VERSION:-2.0.27}"
+VERSION="${OPENCODE_VERSION:-2.4.5}"
 # The checked-in address is a placeholder; pass the Pi's real Tailscale IPv4.
 ADDRESS="${PALMA_SERVER_ADDRESS:-100.64.0.10}"
 PORT="41137"

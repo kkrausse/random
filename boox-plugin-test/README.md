@@ -1,6 +1,6 @@
 # Reading Context
 
-Android reading assistant for a BOOX Palma 2. It captures a highlight plus surrounding context from Kindle, Substack, or Google Chrome, sends that context to the Raspberry Pi's OpenCode Server v2 (`@opencode/cli` `2.0.27`) over Tailscale, and provides persistent reading chats on the device.
+Android reading assistant for a BOOX Palma 2. It captures a highlight plus surrounding context from Kindle, Substack, or Google Chrome, sends that context to the Raspberry Pi's OpenCode Server v2 (`@opencode/cli` `2.4.5`) over Tailscale, and provides persistent reading chats on the device.
 
 ## Architecture
 
@@ -140,7 +140,7 @@ The only OpenCode install on the Pi is the root-owned one in `/opt/opencode` (a 
 /opt/opencode/bin/opencode   (/usr/local/bin/opencode and opencode2 link here)
 ```
 
-The service user and `pi` both run it. `server/deploy.sh` installs it with `BUN_INSTALL=/opt/opencode bun add -g --ignore-scripts @opencode/cli@2.0.27` (or `OPENCODE_VERSION` if set), runs the package's `postinstall.mjs` with bun (it expects `node`, which the Pi lacks; without it `bin/opencode.exe` stays a stub), and refuses to continue if the binary reports another version. Do not add a second OpenCode install (for example a `bun add -g` as `pi`, whose `~/.bun/bin` comes first on pi's `PATH` and would shadow it).
+The service user and `pi` both run it. `server/deploy.sh` installs it with `BUN_INSTALL=/opt/opencode bun add -g --ignore-scripts @opencode/cli@2.4.5` (or `OPENCODE_VERSION` if set), runs the package's `postinstall.mjs` with bun (it expects `node`, which the Pi lacks; without it `bin/opencode.exe` stays a stub), and refuses to continue if the binary reports another version. Do not add a second OpenCode install (for example a `bun add -g` as `pi`, whose `~/.bun/bin` comes first on pi's `PATH` and would shadow it).
 
 ### Upgrading OpenCode
 
