@@ -91,6 +91,9 @@ public class KindleAccessibilityService extends AccessibilityService {
     private static final long BUTTON_DEBOUNCE_MS = 1_500;
     private static final long SETTLE_CAPTURE_MS = 800;
     private long lastButtonClick;
+    // When the poll last read prose from the reader on screen (0: not since the service started).
+    private long lastProseCaptureAt;
+    private static final long FRESH_CONTEXT_MS = 10_000;
     private AccessibilityButtonController accessibilityButtonController;
     private AccessibilityButtonController.AccessibilityButtonCallback accessibilityButtonCallback;
     private AccessibilityNodeInfo pendingCopyAction;
@@ -144,7 +147,7 @@ public class KindleAccessibilityService extends AccessibilityService {
                     captureChrome(source, root);
                     return;
                 }
-                captureCurrentTree(source, root);
+                captureCurrentTree(source, root, true);
                 captureSelectedText(source, root);
                 if (!copySelection(source, root)) {
                     openCaptureActivity(false);
@@ -604,14 +607,27 @@ public class KindleAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo root = readingRoot();
         ReadingSource source = sourceFor(root == null ? null : root.getPackageName());
         if (source != null) {
-            captureCurrentTree(source, root);
+            captureCurrentTree(source, root, false);
         }
     }
 
-    private void captureCurrentTree(ReadingSource source, AccessibilityNodeInfo root) {
-        if (source == null || CHROME_PACKAGE.equals(source.packageName)
-                || KINDLE_PACKAGE.equals(source.packageName)
+    /**
+     * Reads the prose on screen into the rolling context. {@code onPress} is the K press: if the
+     * screen gives no prose then, the stored context is from some earlier screen (possibly another
+     * book) and is cleared, so the app shows "No surrounding context" instead of sending stale text.
+     */
+    private void captureCurrentTree(ReadingSource source, AccessibilityNodeInfo root,
+            boolean onPress) {
+        if (source == null || CHROME_PACKAGE.equals(source.packageName)) {
+            return;
+        }
+        if (KINDLE_PACKAGE.equals(source.packageName)
                 && !containsViewId(root, "/reader_view_bookmark_container")) {
+            if (onPress) {
+                prepareSource(source);
+                dropStaleContext(source, "the Kindle reader view (reader_view_bookmark_container)"
+                        + " was not found on screen");
+            }
             return;
         }
 
@@ -626,9 +642,14 @@ public class KindleAccessibilityService extends AccessibilityService {
         if (!looksLikeProse(text)) {
             Log.i(TAG, "No " + source.label + " prose; inspected " + text.length()
                     + " characters from " + nodeCount + " nodes");
+            if (onPress) {
+                dropStaleContext(source, "the screen had no prose (" + text.length()
+                        + " characters from " + nodeCount + " nodes)");
+            }
             return;
         }
 
+        lastProseCaptureAt = SystemClock.elapsedRealtime();
         String current = preferences.getString(CURRENT_TEXT_KEY, "");
         if (text.equals(current)) {
             saveMetadata(preferences, metadata, false);
@@ -873,6 +894,25 @@ public class KindleAccessibilityService extends AccessibilityService {
                 .putString(SELECTED_TEXT_KEY, "")
                 .putString(SOURCE_TITLE_KEY, "")
                 .putString(SOURCE_AUTHOR_KEY, "");
+    }
+
+    private void dropStaleContext(ReadingSource source, String reason) {
+        SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
+        long age = SystemClock.elapsedRealtime() - lastProseCaptureAt;
+        if (lastProseCaptureAt != 0 && age < FRESH_CONTEXT_MS) {
+            // The poll read this screen moments ago; a selection toolbar can hide it on the press.
+            Log.i(TAG, "K over " + source.label + ": " + reason + "; using the capture from "
+                    + age + " ms ago");
+            return;
+        }
+        Log.w(TAG, "K over " + source.label + ": " + reason + "; dropping "
+                + countWords(preferences.getString(CURRENT_TEXT_KEY, ""))
+                + " stored words from \"" + preferences.getString(SOURCE_TITLE_KEY, "")
+                + "\" rather than sending them");
+        clearContext(preferences.edit())
+                .remove("pending_source_title_v1")
+                .remove("pending_source_author_v1")
+                .apply();
     }
 
     private void prepareSource(ReadingSource source) {
