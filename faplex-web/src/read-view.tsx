@@ -4,7 +4,9 @@
 // whenever the session changes. Prompts, menus and questions still need the terminal: the session
 // screen switches there when the session needs input.
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Loader } from "lucide-react";
+import { Copy, Loader } from "lucide-react";
+import { toast } from "sonner";
+import { copyText } from "./clipboard";
 import { apiFetch } from "./endpoint";
 import { cn } from "@/lib/utils";
 import type { Session } from "./types.ts";
@@ -12,7 +14,13 @@ import type { Session } from "./types.ts";
 type Message = { role: "user" | "agent"; at: number; text: string };
 export type Pending = { text: string; at: number };
 
-const same = (a: string, b: string) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
+// The transcript keeps a message as Claude saw it: a pasted picture's path becomes "[Image #3]".
+// Compare without pictures and paths, and let a shown copy match the start of the stored one.
+const plain = (s: string) => s.replace(/\[Image[^\]]*\]/g, " ").replace(/(^|\s)\/\S+\.(png|jpe?g|gif|webp|heic)\b/gi, " ").replace(/\s+/g, " ").trim();
+const same = (stored: string, sent: string) => {
+  const a = plain(stored), b = plain(sent);
+  return a === b || (b.length > 0 && a.includes(b)) || (b.length === 0 && /\[Image/.test(stored));
+};
 
 export function ReadView({ sessionKey, session, pending, onSeen }: {
   sessionKey: string; session: Session | undefined; pending: Pending[]; onSeen: (p: Pending) => void;
@@ -43,7 +51,11 @@ export function ReadView({ sessionKey, session, pending, onSeen }: {
 
   // A sent message shows at once; it goes when the transcript has it.
   useEffect(() => {
-    for (const p of pending) if (messages?.some((m) => m.role === "user" && m.at >= p.at - 10_000 && same(m.text, p.text))) onSeen(p);
+    for (const p of pending) {
+      const later = messages?.filter((m) => m.role === "user" && m.at >= p.at - 10_000) ?? [];
+      // Matched, or a later message is already in and a minute has passed: either way it went.
+      if (later.some((m) => same(m.text, p.text)) || (later.length && Date.now() - p.at > 60_000)) onSeen(p);
+    }
   }, [messages, pending, onSeen]);
 
   useLayoutEffect(() => {
@@ -51,9 +63,18 @@ export function ReadView({ sessionKey, session, pending, onSeen }: {
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [messages, pending.length, session?.status, session?.detail]);
 
+  // The keyboard coming up shrinks the view: stay on the newest message if that's where you were.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => { if (stick.current) el.scrollTop = el.scrollHeight; });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   const working = session?.status === "working";
   return (
-    <div ref={scroller} className="read-view absolute inset-0 overflow-y-auto overscroll-contain bg-background px-3 pt-3 pb-24 select-text"
+    <div ref={scroller} className="read-view absolute inset-0 overflow-y-auto overscroll-contain bg-background px-3 pt-3 pb-4 select-text"
       onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
       {messages === null && !error && <div className="grid h-full place-items-center"><Loader className="size-5 animate-spin text-muted-foreground" /></div>}
       {error && <p className="mb-3 rounded-md border border-red-500/40 bg-red-500/10 p-2 text-sm text-red-300">Can't read the messages: {error}. The terminal (top right) still works.</p>}
@@ -77,14 +98,24 @@ function MessageBlock({ m, sending }: { m: Message; sending?: boolean }) {
   if (m.role === "user") return (
     <div className="flex flex-col items-end">
       <div className={cn("max-w-[88%] rounded-2xl rounded-br-md bg-primary/15 px-3 py-2 text-[15px] leading-relaxed whitespace-pre-wrap break-words", sending && "opacity-60")}>{m.text}</div>
-      <span className="mt-0.5 text-[10px] text-muted-foreground">{sending ? "sending…" : time(m.at)}</span>
+      <span className="mt-0.5 flex items-center gap-1 text-[10px] text-muted-foreground">{!sending && <CopyButton text={m.text} />}{sending ? "sending…" : time(m.at)}</span>
     </div>
   );
   return (
     <div className="text-[15px] leading-relaxed break-words">
       <Markdown text={m.text} />
-      <span className="text-[10px] text-muted-foreground">{time(m.at)}</span>
+      <span className="flex items-center gap-1 text-[10px] text-muted-foreground">{time(m.at)}<CopyButton text={m.text} /></span>
     </div>
+  );
+}
+
+// The whole message, as written (Markdown and all): selecting a long reply by hand is fiddly.
+function CopyButton({ text }: { text: string }) {
+  return (
+    <button type="button" aria-label="Copy message" className="-my-1 rounded p-1.5 text-muted-foreground active:bg-muted"
+      onClick={() => copyText(text).then(() => toast.success("Copied", { duration: 1200 }), (e) => toast.error("Copy failed", { description: String(e) }))}>
+      <Copy className="size-3.5" />
+    </button>
   );
 }
 
