@@ -155,6 +155,8 @@ public class MainActivity extends Activity {
     private TextView statusView;
     private TextView accessibilityStatusView;
     private TextView sessionUsageView;
+    /** The open chat's model, shown with its usage; empty until the session loads. */
+    private String sessionModel = "";
     private boolean followChatBottom;
     private boolean userScrolling;
     private float scrollTouchDownY;
@@ -221,7 +223,9 @@ public class MainActivity extends Activity {
         String enabled = Settings.Secure.getString(
                 getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
         if (enabled == null || !enabled.contains(getPackageName())) {
-            status("Capture service is disabled.");
+            status("Capture service is OFF, so nothing is read from Kindle. Tap below, turn on"
+                    + " 'Reading Context Capture', then close and reopen Kindle (it only shares page"
+                    + " text with a service that is on when it starts).");
             Button enable = button("ENABLE CAPTURE SERVICE");
             enable.setOnClickListener(v -> startActivity(
                     new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
@@ -240,6 +244,10 @@ public class MainActivity extends Activity {
                 "No surrounding context captured", selected);
 
         addSection("ASK");
+        TextView model = label("Model: " + selectedModelDescription(
+                getSharedPreferences(SETTINGS, MODE_PRIVATE)) + "  (change in SETTINGS)", 13, false);
+        model.setPadding(0, 0, 0, dp(8));
+        root.addView(model);
         for (PromptPreset preset : loadPromptPresets(
                 getSharedPreferences(SETTINGS, MODE_PRIVATE))) {
             addPromptButton(preset.label, preset.prompt);
@@ -292,6 +300,7 @@ public class MainActivity extends Activity {
             sendFollowUp(text);
         });
         root.addView(send);
+        sessionModel = "";
         sessionUsageView = label("SESSION USAGE\nLoading...", 13, false);
         sessionUsageView.setPadding(dp(4), dp(8), dp(4), dp(12));
         root.addView(sessionUsageView);
@@ -694,6 +703,7 @@ public class MainActivity extends Activity {
             if (!conversation.busy) {
                 statusView.setText(conversation.error);
             }
+            sessionModel = modelLabel(conversation.session);
             showSessionUsage(conversation.session.usage);
             return;
         }
@@ -737,17 +747,24 @@ public class MainActivity extends Activity {
         } else {
             statusView.setText(conversation.error);
         }
+        sessionModel = modelLabel(conversation.session);
         showSessionUsage(conversation.session.usage);
         if (scrollToBottom) {
             scrollChatToBottom();
         }
     }
 
+    private static String modelLabel(OpenCodeClient.Session session) {
+        return session.modelId.isEmpty() ? "server default"
+                : session.modelId + (session.variant.isEmpty() ? "" : " / " + session.variant);
+    }
+
     private void showSessionUsage(OpenCodeClient.Usage usage) {
         if (sessionUsageView == null) {
             return;
         }
-        sessionUsageView.setText("SESSION USAGE"
+        sessionUsageView.setText((sessionModel.isEmpty() ? "" : "MODEL: " + sessionModel + "\n")
+                + "SESSION USAGE"
                 + "\nInput: " + formatNumber(usage.input)
                 + "  Output: " + formatNumber(usage.output)
                 + "  Reasoning: " + formatNumber(usage.reasoning)
