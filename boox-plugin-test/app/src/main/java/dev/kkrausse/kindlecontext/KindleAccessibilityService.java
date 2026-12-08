@@ -2,7 +2,6 @@ package dev.kkrausse.kindlecontext;
 
 import android.accessibilityservice.AccessibilityButtonController;
 import android.accessibilityservice.AccessibilityService;
-import android.accessibilityservice.AccessibilityServiceInfo;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
@@ -95,7 +94,6 @@ public class KindleAccessibilityService extends AccessibilityService {
     // When the poll last read prose from the reader on screen (0: not since the service started).
     private long lastProseCaptureAt;
     private static final long FRESH_CONTEXT_MS = 10_000;
-    private static final long SPOKEN_SETTLE_MS = 1_000;
     private AccessibilityButtonController accessibilityButtonController;
     private AccessibilityButtonController.AccessibilityButtonCallback accessibilityButtonCallback;
     private AccessibilityNodeInfo pendingCopyAction;
@@ -147,10 +145,6 @@ public class KindleAccessibilityService extends AccessibilityService {
                 mainHandler.removeCallbacks(settledCapture);
                 if (CHROME_PACKAGE.equals(source.packageName)) {
                     captureChrome(source, root);
-                    return;
-                }
-                if (KINDLE_PACKAGE.equals(source.packageName)) {
-                    captureKindleOnPress();
                     return;
                 }
                 captureCurrentTree(source, root, true);
@@ -937,38 +931,6 @@ public class KindleAccessibilityService extends AccessibilityService {
                 .putString(SOURCE_AUTHOR_KEY, author)
                 .apply();
         Log.i(TAG, "Kindle toolbar title: " + title + (author.isEmpty() ? "" : " by " + author));
-    }
-
-    /**
-     * Kindle shows page text only to a spoken-feedback (screen reader) service, and while one is
-     * running it also turns off tap-to-turn. So the service is generic, and claims spoken feedback
-     * only for the moment of a K press.
-     */
-    private void captureKindleOnPress() {
-        setSpokenFeedback(true);
-        mainHandler.postDelayed(() -> {
-            AccessibilityNodeInfo root = readingRoot();
-            ReadingSource source = sourceFor(root == null ? null : root.getPackageName());
-            if (source != null) {
-                captureCurrentTree(source, root, true);
-                captureSelectedText(source, root);
-            }
-            setSpokenFeedback(false);
-            if (source == null || !copySelection(source, root)) {
-                openCaptureActivity(false);
-            }
-        }, SPOKEN_SETTLE_MS);
-    }
-
-    private void setSpokenFeedback(boolean spoken) {
-        AccessibilityServiceInfo info = getServiceInfo();
-        if (info == null) {
-            return;
-        }
-        info.feedbackType = spoken ? AccessibilityServiceInfo.FEEDBACK_SPOKEN
-                : AccessibilityServiceInfo.FEEDBACK_GENERIC;
-        setServiceInfo(info);
-        Log.i(TAG, "Feedback type " + (spoken ? "spoken" : "generic"));
     }
 
     private void dropStaleContext(ReadingSource source, String reason) {
