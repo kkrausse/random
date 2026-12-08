@@ -135,6 +135,11 @@ final class KindlePageShots {
             }
             String last = texts.peekLast();
             if (last != null && (last.equals(text) || SnapshotContinuity.overlaps(last, text))) {
+                // The same page again. A highlight's toolbar covers lines, so keep the fuller read.
+                if (countWords(text) <= countWords(last)) {
+                    Log.i(TAG, "Same Kindle page; kept the earlier, fuller read");
+                    return;
+                }
                 texts.removeLast();
             }
             texts.addLast(text);

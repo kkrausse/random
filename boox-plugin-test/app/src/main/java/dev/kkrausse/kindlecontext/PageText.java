@@ -7,10 +7,14 @@ import java.util.regex.Pattern;
 
 /** Turns recognized screenshot text into page prose: paragraphs kept, line-end hyphens joined. */
 final class PageText {
-    // Kindle's footer, the floating K button and the selection toolbar, which are on screen but not part of the book.
+    // Kindle's footer and lone characters (the floating K button, stray marks).
     private static final Pattern NOT_PROSE = Pattern.compile(
             "(?i)^(location \\d+ of \\d+.*|page \\d+ of \\d+.*|\\d+%|\\d+ min(s)? left in (chapter|book).*"
-                    + "|k|copy|copied|copied to clipboard|highlight|note|share|search|translate|more|delete highlight)$");
+                    + "|\\S|copied to clipboard)$");
+    // A line made only of selection-toolbar buttons ("Delete Annotate Look Up Note", "Copy").
+    private static final Pattern TOOLBAR = Pattern.compile(
+            "(?i)^((copy|copied|highlight|delete|annotate|look|up|note|share|search|translate|more"
+                    + "|dictionary|wikipedia|color|colour)\\s*)+$");
 
     private PageText() {
     }
@@ -21,7 +25,8 @@ final class PageText {
             StringBuilder paragraph = new StringBuilder();
             for (Text.Line line : block.getLines()) {
                 String value = line.getText().trim();
-                if (value.isEmpty() || NOT_PROSE.matcher(value).matches()) {
+                if (value.isEmpty() || NOT_PROSE.matcher(value).matches()
+                        || TOOLBAR.matcher(value).matches()) {
                     continue;
                 }
                 int end = paragraph.length();
