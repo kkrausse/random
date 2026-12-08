@@ -12,10 +12,7 @@ import android.view.Display;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
-import com.google.android.gms.tasks.Task;
-import com.google.android.gms.tasks.Tasks;
 import com.google.mlkit.vision.common.InputImage;
-import com.google.mlkit.vision.text.Text;
 import com.google.mlkit.vision.text.TextRecognition;
 import com.google.mlkit.vision.text.TextRecognizer;
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
@@ -26,18 +23,18 @@ import java.util.List;
 
 /**
  * Kindle screenshot mode. While Kindle shows a page, a screenshot is taken once a page turn settles
- * (or every FALLBACK_MS when Kindle sends no events) and kept only if a small thumbnail differs from
- * the last kept page. Nothing is read while reading; on K the kept pages and the current page go
- * through on-device text recognition (ML Kit, offline) and become the usual page history.
+ * (or every FALLBACK_MS when Kindle sends no events). If a small thumbnail differs from the last
+ * page, it is read at once by on-device text recognition (ML Kit, offline) and only the text is kept.
+ * A read that shares a run of words with the last page is the same page (e.g. after a highlight) and
+ * replaces it. On K the kept texts become the usual page history; a screenshot is taken first only
+ * when the screen changed since the last read, and always before Copy (Copy shows a notice).
  */
 final class KindlePageShots {
     private static final String TAG = "KindleContext";
-    /** Earlier pages kept besides the latest one. */
-    private static final int EARLIER_PAGES = 5;
+    /** Words of page text kept (the prompt's context window is taken from these). */
+    private static final int MAX_WORDS = KindleAccessibilityService.MAX_CONTEXT_WORDS;
     private static final long SETTLE_MS = 900;
     private static final long FALLBACK_MS = 10_000;
-    /** After pressing Copy, let Kindle's selection toolbar close before the screenshot. */
-    private static final long COPY_CLEAR_MS = 400;
     private static final int THUMB_WIDTH = 48;
     private static final int THUMB_HEIGHT = 96;
     /** A cell differs when its brightness moves by this much (0-255). */
@@ -61,11 +58,19 @@ final class KindlePageShots {
 
     private final KindleAccessibilityService service;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final ArrayDeque<Page> pages = new ArrayDeque<>();
+    /** Page texts, oldest first; the last is the page most recently on screen. */
+    private final ArrayDeque<String> texts = new ArrayDeque<>();
     private final Runnable settledShot = this::keepCurrentPage;
     private TextRecognizer recognizer;
     private boolean shooting;
     private long lastShotAt;
+    /** Thumbnail of the last page read, to skip screenshots of an unchanged screen. */
+    private int[] lastThumb;
+    /** The screen changed (an event) since the last screenshot. */
+    private boolean changed;
+    /** Reads run one at a time so pages are kept in order. */
+    private final ArrayDeque<Runnable> readQueue = new ArrayDeque<>();
+    private boolean reading;
 
     KindlePageShots(KindleAccessibilityService service) {
         this.service = service;
@@ -81,6 +86,7 @@ final class KindlePageShots {
                 return;
             }
         }
+        changed = true;
         main.removeCallbacks(settledShot);
         main.postDelayed(settledShot, SETTLE_MS);
     }
@@ -98,13 +104,11 @@ final class KindlePageShots {
 
     void clear(String reason) {
         main.removeCallbacks(settledShot);
-        if (!pages.isEmpty()) {
-            Log.i(TAG, "Dropped " + pages.size() + " Kindle page shots: " + reason);
+        if (!texts.isEmpty()) {
+            Log.i(TAG, "Dropped " + texts.size() + " Kindle pages: " + reason);
         }
-        for (Page page : pages) {
-            page.bitmap.recycle();
-        }
-        pages.clear();
+        texts.clear();
+        lastThumb = null;
     }
 
     private void keepCurrentPage() {
@@ -120,74 +124,109 @@ final class KindlePageShots {
     }
 
     private void keep(Page page) {
-        Page last = pages.peekLast();
-        if (last != null && same(last.thumb, page.thumb)) {
+        if (lastThumb != null && same(lastThumb, page.thumb)) {
             page.bitmap.recycle();
             return;
         }
-        pages.addLast(page);
-        while (pages.size() > EARLIER_PAGES + 1) {
-            pages.removeFirst().bitmap.recycle();
-        }
-        Log.i(TAG, "Kept Kindle page shot (" + pages.size() + " kept)");
+        lastThumb = page.thumb;
+        read(page.bitmap, text -> {
+            if (text.isEmpty()) {
+                return;
+            }
+            String last = texts.peekLast();
+            if (last != null && (last.equals(text) || SnapshotContinuity.overlaps(last, text))) {
+                texts.removeLast();
+            }
+            texts.addLast(text);
+            int words = 0;
+            for (String kept : texts) {
+                words += countWords(kept);
+            }
+            while (texts.size() > 1 && words - countWords(texts.peekFirst()) >= MAX_WORDS) {
+                words -= countWords(texts.removeFirst());
+            }
+            Log.i(TAG, "Read Kindle page: " + countWords(text) + " words (" + texts.size()
+                    + " pages, " + words + " words kept)");
+        });
     }
 
-    /** K over Kindle: Copy was already pressed (or not); read the kept pages and the current one. */
-    void readOnPress(boolean copied) {
+    private interface TextResult {
+        void done(String text);
+    }
+
+    /** Reads a screenshot into page text, one at a time, then recycles it. */
+    private void read(Bitmap bitmap, TextResult result) {
+        readQueue.addLast(() -> {
+            long started = SystemClock.elapsedRealtime();
+            recognizer().process(InputImage.fromBitmap(bitmap, 0))
+                    .addOnCompleteListener(service.getMainExecutor(), task -> {
+                        bitmap.recycle();
+                        String text = task.isSuccessful()
+                                ? PageText.fromBlocks(task.getResult().getTextBlocks()) : "";
+                        if (!task.isSuccessful()) {
+                            Log.w(TAG, "Text recognition failed: " + task.getException());
+                        }
+                        Log.d(TAG, "Text recognition " + (SystemClock.elapsedRealtime() - started) + " ms");
+                        result.done(text);
+                        nextRead();
+                    });
+        });
+        startReads();
+    }
+
+    /** Runs {@code action} once the reads queued before it are done. */
+    private void afterReads(Runnable action) {
+        readQueue.addLast(() -> {
+            action.run();
+            nextRead();
+        });
+        startReads();
+    }
+
+    private void startReads() {
+        if (!reading) {
+            nextRead();
+        }
+    }
+
+    private void nextRead() {
+        Runnable next = readQueue.pollFirst();
+        reading = next != null;
+        if (next != null) {
+            next.run();
+        }
+    }
+
+    /**
+     * K over Kindle, before Copy is pressed. If the screen changed since the last screenshot, one is
+     * taken now (Copy would put a notice on screen) and read; then the kept pages are handed over.
+     * {@code copy} presses Copy and says whether it did.
+     */
+    void readOnPress(java.util.function.BooleanSupplier copy) {
         long started = SystemClock.elapsedRealtime();
         main.removeCallbacks(settledShot);
-        main.postDelayed(() -> shoot(true, (current, problem) -> {
-            List<Bitmap> earlier = new ArrayList<>();
-            for (Page page : pages) {
-                earlier.add(page.bitmap);
+        if (!changed && !texts.isEmpty()) {
+            finish(copy.getAsBoolean(), "", started);
+            return;
+        }
+        shoot(true, (current, problem) -> {
+            boolean copied = copy.getAsBoolean();
+            if (current == null) {
+                finish(copied, problem, started);
+                return;
             }
-            // The latest kept page is usually the page on screen now.
-            if (current != null && !pages.isEmpty() && same(pages.peekLast().thumb, current.thumb)) {
-                earlier.remove(earlier.size() - 1);
-            }
-            List<Bitmap> all = new ArrayList<>(earlier);
-            if (current != null) {
-                all.add(current.bitmap);
-            }
-            List<Task<Text>> reads = new ArrayList<>();
-            for (Bitmap bitmap : all) {
-                reads.add(recognizer().process(InputImage.fromBitmap(bitmap, 0)));
-            }
-            Tasks.whenAllComplete(reads).addOnCompleteListener(service.getMainExecutor(), done -> {
-                List<String> texts = new ArrayList<>();
-                for (Task<Text> read : reads) {
-                    texts.add(read.isSuccessful() ? PageText.fromBlocks(read.getResult().getTextBlocks()) : "");
-                }
-                String currentText = current == null ? "" : texts.remove(texts.size() - 1);
-                List<String> earlierTexts = distinctPages(texts, currentText);
-                int words = countWords(currentText);
-                for (String text : earlierTexts) {
-                    words += countWords(text);
-                }
-                Log.i(TAG, "K over Kindle: read " + earlierTexts.size() + " earlier pages + "
-                        + (current == null ? "no current page" : "the current page") + ", "
-                        + words + " words in " + (SystemClock.elapsedRealtime() - started) + " ms");
-                if (current != null) {
-                    keep(current);
-                }
-                service.finishKindlePress(currentText, earlierTexts, copied, problem);
-            });
-        }), copied ? COPY_CLEAR_MS : 0);
+            keep(current);
+            // keep() queued the read (or skipped an unchanged page); finish once it is done.
+            afterReads(() -> finish(copied, "", started));
+        });
     }
 
-    /** Drops empty pages and repeats (the same page shot twice, e.g. before and after a highlight). */
-    private static List<String> distinctPages(List<String> earlier, String current) {
-        List<String> kept = new ArrayList<>();
-        String next = current;
-        for (int i = earlier.size() - 1; i >= 0; i--) {
-            String text = earlier.get(i);
-            if (text.isEmpty() || !next.isEmpty() && SnapshotContinuity.overlaps(text, next)) {
-                continue;
-            }
-            kept.add(0, text);
-            next = text;
-        }
-        return kept;
+    private void finish(boolean copied, String problem, long started) {
+        List<String> earlier = new ArrayList<>(texts);
+        String current = earlier.isEmpty() ? "" : earlier.remove(earlier.size() - 1);
+        Log.i(TAG, "K over Kindle: " + earlier.size() + " earlier pages + current page ("
+                + countWords(current) + " words) in " + (SystemClock.elapsedRealtime() - started) + " ms");
+        service.finishKindlePress(current, earlier, copied, problem);
     }
 
     private void shoot(boolean retry, ShotResult result) {
@@ -200,6 +239,7 @@ final class KindlePageShots {
             return;
         }
         shooting = true;
+        changed = false;
         lastShotAt = SystemClock.elapsedRealtime();
         service.takeScreenshot(Display.DEFAULT_DISPLAY, service.getMainExecutor(),
                 new AccessibilityService.TakeScreenshotCallback() {

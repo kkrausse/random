@@ -10,7 +10,7 @@ final class PageText {
     // Kindle's footer, the floating K button and the selection toolbar, which are on screen but not part of the book.
     private static final Pattern NOT_PROSE = Pattern.compile(
             "(?i)^(location \\d+ of \\d+.*|page \\d+ of \\d+.*|\\d+%|\\d+ min(s)? left in (chapter|book).*"
-                    + "|k|copy|highlight|note|share|search|translate|more|delete highlight)$");
+                    + "|k|copy|copied|copied to clipboard|highlight|note|share|search|translate|more|delete highlight)$");
 
     private PageText() {
     }

@@ -164,8 +164,7 @@ public class KindleAccessibilityService extends AccessibilityService {
                 }
                 if (KINDLE_PACKAGE.equals(source.packageName) && kindleShots != null) {
                     prepareSource(source);
-                    boolean copied = pressCopy(source, root);
-                    kindleShots.readOnPress(copied);
+                    kindleShots.readOnPress(() -> pressCopy(source, root));
                     return;
                 }
                 captureCurrentTree(source, root, true);
