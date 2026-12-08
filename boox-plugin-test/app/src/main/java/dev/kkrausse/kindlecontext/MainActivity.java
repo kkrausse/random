@@ -155,6 +155,8 @@ public class MainActivity extends Activity {
     private TextView statusView;
     private TextView accessibilityStatusView;
     private TextView sessionUsageView;
+    /** The open chat's model, shown with its usage; empty until the session loads. */
+    private String sessionModel = "";
     private boolean followChatBottom;
     private boolean userScrolling;
     private float scrollTouchDownY;
@@ -221,7 +223,9 @@ public class MainActivity extends Activity {
         String enabled = Settings.Secure.getString(
                 getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
         if (enabled == null || !enabled.contains(getPackageName())) {
-            status("Capture service is disabled.");
+            status("Capture service is OFF, so nothing is read from Kindle. Tap below, turn on"
+                    + " 'Reading Context Capture', then close and reopen Kindle (it only shares page"
+                    + " text with a service that is on when it starts).");
             Button enable = button("ENABLE CAPTURE SERVICE");
             enable.setOnClickListener(v -> startActivity(
                     new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
@@ -240,6 +244,10 @@ public class MainActivity extends Activity {
                 "No surrounding context captured", selected);
 
         addSection("ASK");
+        TextView model = label("Model: " + selectedModelDescription(
+                getSharedPreferences(SETTINGS, MODE_PRIVATE)) + "  (change in SETTINGS)", 13, false);
+        model.setPadding(0, 0, 0, dp(8));
+        root.addView(model);
         for (PromptPreset preset : loadPromptPresets(
                 getSharedPreferences(SETTINGS, MODE_PRIVATE))) {
             addPromptButton(preset.label, preset.prompt);
@@ -292,6 +300,7 @@ public class MainActivity extends Activity {
             sendFollowUp(text);
         });
         root.addView(send);
+        sessionModel = "";
         sessionUsageView = label("SESSION USAGE\nLoading...", 13, false);
         sessionUsageView.setPadding(dp(4), dp(8), dp(4), dp(12));
         root.addView(sessionUsageView);
@@ -349,10 +358,15 @@ public class MainActivity extends Activity {
         contextHelp.setPadding(0, 0, 0, dp(6));
         root.addView(contextHelp);
         addSection("NEW CHAT MODEL");
+        Spinner providerSpinner = new Spinner(this);
+        root.addView(providerSpinner, new LinearLayout.LayoutParams(-1, dp(52)));
         Spinner modelSpinner = new Spinner(this);
         root.addView(modelSpinner, new LinearLayout.LayoutParams(-1, dp(52)));
         Spinner variantSpinner = new Spinner(this);
         root.addView(variantSpinner, new LinearLayout.LayoutParams(-1, dp(52)));
+        // The model spinner lists only the picked provider's models (availableModels).
+        List<OpenCodeClient.Model> allModels = new ArrayList<>();
+        List<String> providers = new ArrayList<>();
         List<OpenCodeClient.Model> availableModels = new ArrayList<>();
         List<String> availableVariants = new ArrayList<>();
         ArrayAdapter<String> loadingModels = new ArrayAdapter<>(this,
@@ -364,6 +378,38 @@ public class MainActivity extends Activity {
         // code makes while filling them, so only a selection that follows a touch is saved.
         boolean[] modelTouched = {false};
         boolean[] variantTouched = {false};
+        boolean[] providerTouched = {false};
+        providerSpinner.setOnTouchListener((v, event) -> {
+            providerTouched[0] = true;
+            return false;
+        });
+        providerSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                if (position >= providers.size()) {
+                    return;
+                }
+                String provider = providers.get(position);
+                String savedProvider = preferences.getString(MODEL_PROVIDER_KEY, DEFAULT_MODEL_PROVIDER);
+                fillProviderModels(modelSpinner, allModels, availableModels, provider,
+                        provider.equals(savedProvider)
+                                ? preferences.getString(MODEL_ID_KEY, DEFAULT_MODEL_ID) : "");
+                if (providerTouched[0] && !provider.equals(savedProvider) && !availableModels.isEmpty()) {
+                    // A new provider starts with its first model; pick another below.
+                    OpenCodeClient.Model first = availableModels.get(0);
+                    preferences.edit()
+                            .putString(MODEL_PROVIDER_KEY, first.providerId)
+                            .putString(MODEL_ID_KEY, first.modelId)
+                            .putString(MODEL_VARIANT_KEY, "")
+                            .apply();
+                    statusView.setText("New chats will use " + selectedModelDescription(preferences) + ".");
+                }
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
         modelSpinner.setOnTouchListener((v, event) -> {
             modelTouched[0] = true;
             return false;
@@ -513,6 +559,22 @@ public class MainActivity extends Activity {
         Button accessibility = button("ENABLE / UPDATE CAPTURE SETUP");
         accessibility.setOnClickListener(v -> openAccessibilitySetup());
         root.addView(accessibility);
+        addSection("KINDLE CAPTURE");
+        SharedPreferences capture = getSharedPreferences(KindleAccessibilityService.PREFS, MODE_PRIVATE);
+        Button kindleMode = button(kindleModeLabel(capture));
+        kindleMode.setOnClickListener(v -> {
+            boolean screenshots = KindleAccessibilityService.KINDLE_MODE_SCREENSHOTS.equals(
+                    capture.getString(KindleAccessibilityService.KINDLE_MODE_KEY, ""));
+            capture.edit().putString(KindleAccessibilityService.KINDLE_MODE_KEY, screenshots
+                    ? KindleAccessibilityService.KINDLE_MODE_SCREEN_READER
+                    : KindleAccessibilityService.KINDLE_MODE_SCREENSHOTS).apply();
+            kindleMode.setText(kindleModeLabel(capture));
+            statusView.setText("Close Kindle fully and reopen it for the change to take effect.");
+        });
+        root.addView(kindleMode);
+        root.addView(label("Screen reader: Kindle's own text, but pages turn only by swiping."
+                + "\nScreenshots: tapping works; the last pages are kept as screenshots and read"
+                + " into text on this device when K is pressed.", 13, false));
         addSection("OPENCODE");
         TextView usage = label("READING CHAT USAGE\nLoading...", 16, false);
         usage.setPadding(dp(12), dp(10), dp(12), dp(10));
@@ -535,20 +597,26 @@ public class MainActivity extends Activity {
                         + "\nCache write: " + formatNumber(total.cacheWrite)
                         + String.format(java.util.Locale.US, "\nCost: $%.4f", total.cost);
                 runOnUiThread(() -> {
-                    availableModels.clear();
-                    availableModels.addAll(models);
-                    List<String> labels = new ArrayList<>();
+                    allModels.clear();
+                    allModels.addAll(models);
+                    providers.clear();
                     for (OpenCodeClient.Model model : models) {
-                        labels.add(model.name + " (" + model.providerId + "/" + model.modelId + ")");
+                        if (!providers.contains(model.providerId)) {
+                            providers.add(model.providerId);
+                        }
                     }
-                    ArrayAdapter<String> modelAdapter = new ArrayAdapter<>(this,
-                            android.R.layout.simple_spinner_item, labels);
-                    modelAdapter.setDropDownViewResource(
+                    ArrayAdapter<String> providerAdapter = new ArrayAdapter<>(this,
+                            android.R.layout.simple_spinner_item, providers);
+                    providerAdapter.setDropDownViewResource(
                             android.R.layout.simple_spinner_dropdown_item);
-                    modelSpinner.setAdapter(modelAdapter);
+                    providerSpinner.setAdapter(providerAdapter);
                     int selected = findSelectedModel(models, preferences);
-                    if (selected >= 0) {
-                        modelSpinner.setSelection(selected);
+                    String provider = selected >= 0 ? models.get(selected).providerId
+                            : providers.isEmpty() ? "" : providers.get(0);
+                    if (!provider.isEmpty()) {
+                        providerSpinner.setSelection(providers.indexOf(provider));
+                        fillProviderModels(modelSpinner, allModels, availableModels, provider,
+                                preferences.getString(MODEL_ID_KEY, DEFAULT_MODEL_ID));
                     }
                     if (!models.isEmpty() && !isSavedModel(models.get(Math.max(selected, 0)), preferences)) {
                         statusView.setText("The saved model "
@@ -694,6 +762,7 @@ public class MainActivity extends Activity {
             if (!conversation.busy) {
                 statusView.setText(conversation.error);
             }
+            sessionModel = modelLabel(conversation.session);
             showSessionUsage(conversation.session.usage);
             return;
         }
@@ -737,17 +806,24 @@ public class MainActivity extends Activity {
         } else {
             statusView.setText(conversation.error);
         }
+        sessionModel = modelLabel(conversation.session);
         showSessionUsage(conversation.session.usage);
         if (scrollToBottom) {
             scrollChatToBottom();
         }
     }
 
+    private static String modelLabel(OpenCodeClient.Session session) {
+        return session.modelId.isEmpty() ? "server default"
+                : session.modelId + (session.variant.isEmpty() ? "" : " / " + session.variant);
+    }
+
     private void showSessionUsage(OpenCodeClient.Usage usage) {
         if (sessionUsageView == null) {
             return;
         }
-        sessionUsageView.setText("SESSION USAGE"
+        sessionUsageView.setText((sessionModel.isEmpty() ? "" : "MODEL: " + sessionModel + "\n")
+                + "SESSION USAGE"
                 + "\nInput: " + formatNumber(usage.input)
                 + "  Output: " + formatNumber(usage.output)
                 + "  Reasoning: " + formatNumber(usage.reasoning)
@@ -1225,6 +1301,37 @@ public class MainActivity extends Activity {
         return view;
     }
 
+    /** Fills the model spinner with one provider's models and selects {@code modelId} if listed. */
+    private void fillProviderModels(Spinner modelSpinner, List<OpenCodeClient.Model> allModels,
+            List<OpenCodeClient.Model> availableModels, String provider, String modelId) {
+        availableModels.clear();
+        List<String> labels = new ArrayList<>();
+        int selected = 0;
+        for (OpenCodeClient.Model model : allModels) {
+            if (model.providerId.equals(provider)) {
+                if (model.modelId.equals(modelId)) {
+                    selected = availableModels.size();
+                }
+                availableModels.add(model);
+                labels.add(model.name + " (" + model.modelId + ")");
+            }
+        }
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_item, labels);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        modelSpinner.setAdapter(adapter);
+        if (!availableModels.isEmpty()) {
+            modelSpinner.setSelection(selected);
+        }
+    }
+
+    private static String kindleModeLabel(SharedPreferences capture) {
+        return KindleAccessibilityService.KINDLE_MODE_SCREENSHOTS.equals(
+                capture.getString(KindleAccessibilityService.KINDLE_MODE_KEY, ""))
+                ? "MODE: SCREENSHOTS (TAP TO TURN WORKS)"
+                : "MODE: SCREEN READER (SWIPE TO TURN)";
+    }
+
     private TextView label(String text, int size, boolean bold) {
         TextView view = new TextView(this);
         view.setText(text);
@@ -1288,20 +1395,32 @@ public class MainActivity extends Activity {
         startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
     }
 
+    private static boolean listsComponent(String list, ComponentName component) {
+        if (list == null) {
+            return false;
+        }
+        for (String entry : list.split(":")) {
+            if (component.equals(ComponentName.unflattenFromString(entry.trim()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void updateAccessibilityStatus() {
         if (accessibilityStatusView == null) {
             return;
         }
         ComponentName service = new ComponentName(this, KindleAccessibilityService.class);
-        String component = service.flattenToString();
+        // Settings may hold either form ("pkg/.Class" or "pkg/pkg.Class"); see listsComponent.
         String enabledServices = Settings.Secure.getString(
                 getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
         String buttonTargets = Settings.Secure.getString(
                 getContentResolver(), "accessibility_button_targets");
         boolean accessibilityEnabled = Settings.Secure.getInt(
                 getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1;
-        boolean serviceEnabled = enabledServices != null && enabledServices.contains(component);
-        boolean buttonAssigned = buttonTargets != null && buttonTargets.contains(component);
+        boolean serviceEnabled = listsComponent(enabledServices, service);
+        boolean buttonAssigned = listsComponent(buttonTargets, service);
         accessibilityStatusView.setText("ANDROID ACCESSIBILITY: "
                 + (accessibilityEnabled ? "ON" : "OFF")
                 + "\nCAPTURE SERVICE: " + (serviceEnabled ? "ENABLED" : "DISABLED")

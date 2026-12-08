@@ -1,6 +1,6 @@
 # Reading Context
 
-Android reading assistant for a BOOX Palma 2. It captures a highlight plus surrounding context from Kindle, Substack, or Google Chrome, sends that context to the Raspberry Pi's OpenCode Server v2 (`@opencode/cli` `2.0.27`) over Tailscale, and provides persistent reading chats on the device.
+Android reading assistant for a BOOX Palma 2. It captures a highlight plus surrounding context from Kindle, Substack, or Google Chrome, sends that context to the Raspberry Pi's OpenCode Server v2 (`@opencode/cli` `2.4.5`) over Tailscale, and provides persistent reading chats on the device.
 
 ## Architecture
 
@@ -56,6 +56,11 @@ Plain HTTP is intentional because traffic is carried inside Tailscale. OpenCode 
 9. Use `CHATS` (which lists each chat with the date it started) to reopen sessions stored by the server or the source-app button to return to the app captured most recently. Return uses that app's launcher, so exact tab or reading-position restoration depends on the source app.
 
 The initial prompt identifies the source app and includes the title and author when the reader exposes them, then combines captured snapshots into one chronological surrounding-context section without page labels. Kindle metadata comes from the selected library cover; Substack metadata comes from article title, byline, and heading semantics. A changed snapshot must share at least 12 consecutive words with the prior snapshot before earlier pages are retained; otherwise it starts a new context chain and clears stale metadata. This prevents text from another book in the same reader app from leaking into the prompt when the reader does not expose a stable book identifier. Kindle library screens are excluded from prose capture. The prompt uses XML-style boundaries to separate source material from the reader's instructions. Captured text is escaped so it cannot close or alter those boundaries. By default, the app sends at most 2,000 words and centers the highlighted passage in that window, splitting the remaining budget between earlier and later text. Highlight matching ignores case, punctuation, and whitespace differences. The compact capture preview uses a separate whitespace-collapsed 30-word window so it can show and bold the matched passage, with the number of omitted words reported on either side; the full configured window retains its paragraph formatting and is still sent to the model. If the highlight still cannot be matched in the accessibility prose, the exact copied highlight remains in its separate prompt field, the latest captured words are used as surrounding context, and the preview displays a warning. The limit is configurable in Android Settings. The question remains last.
+
+Kindle has two capture modes, switched under **Settings → KINDLE CAPTURE** in the app (close and reopen Kindle after switching; Kindle decides at startup):
+
+- **Screen reader** (default): the service declares spoken feedback, so Kindle exposes its page text and the rolling context is built from it as above. Kindle then turns off tap-to-turn; pages turn by swiping.
+- **Screenshots**: the service declares generic feedback, so tapping works and Kindle exposes no text. When a page turn settles (or every 10 s if Kindle sends no events), the service takes a screenshot; if a 48×96 thumbnail differs from the last page it is read at once by ML Kit's bundled on-device text recognizer (offline; its Google usage-logging components are removed in the manifest) and only the text is kept (up to 5,000 words). A read that shares 12 consecutive words with the last page is the same page (for example after highlighting) and replaces it. On `K`, a screenshot is taken and read first only if the screen changed since the last one, always before Copy is pressed (Copy shows a notice); the kept texts become the same page history the prompt uses. Leaving Kindle's reader for another activity drops the kept pages and the title.
 
 If the source app does not expose `Copy` or readable clipboard text, the app falls back to standard accessibility selection offsets. The surrounding context remains available when no highlight can be recovered.
 
@@ -135,7 +140,7 @@ The only OpenCode install on the Pi is the root-owned one in `/opt/opencode` (a 
 /opt/opencode/bin/opencode   (/usr/local/bin/opencode and opencode2 link here)
 ```
 
-The service user and `pi` both run it. `server/deploy.sh` installs it with `BUN_INSTALL=/opt/opencode bun add -g --ignore-scripts @opencode/cli@2.0.27` (or `OPENCODE_VERSION` if set), runs the package's `postinstall.mjs` with bun (it expects `node`, which the Pi lacks; without it `bin/opencode.exe` stays a stub), and refuses to continue if the binary reports another version. Do not add a second OpenCode install (for example a `bun add -g` as `pi`, whose `~/.bun/bin` comes first on pi's `PATH` and would shadow it).
+The service user and `pi` both run it. `server/deploy.sh` installs it with `BUN_INSTALL=/opt/opencode bun add -g --ignore-scripts @opencode/cli@2.4.5` (or `OPENCODE_VERSION` if set), runs the package's `postinstall.mjs` with bun (it expects `node`, which the Pi lacks; without it `bin/opencode.exe` stays a stub), and refuses to continue if the binary reports another version. Do not add a second OpenCode install (for example a `bun add -g` as `pi`, whose `~/.bun/bin` comes first on pi's `PATH` and would shadow it).
 
 ### Upgrading OpenCode
 
@@ -316,6 +321,17 @@ The Pi's own `opencode` (as `pi`) no longer attaches to this server. Connect or 
 ```sh
 OPENCODE_SERVER_PASSWORD=<password> opencode --server http://raspberrypi.example.ts.net:41137
 ```
+
+### Claude
+
+The Claude Agent provider runs Claude Code on the Pi with your Claude plan. Claude uses OpenCode's tools and permissions, so reading chats keep the deny-by-default policy. `deploy.sh` installs Claude Code for the `opencode` user (`/var/lib/opencode/.local/bin/claude`) and the unit points `OPENCODE_CLAUDE_PATH` at it. Sign in once, on the Pi, as that user:
+
+```sh
+ssh -t your-pi 'sudo -u opencode -H /var/lib/opencode/.local/bin/claude auth login'
+ssh -t your-pi 'sudo -u opencode -H /usr/local/bin/opencode auth login claude-agent'
+```
+
+Then pick a `claude-agent/...` model in the app's `SETTINGS` or the Chrome extension.
 
 List the models the server offers for the workdir, with variants:
 

@@ -2,6 +2,7 @@ package dev.kkrausse.kindlecontext;
 
 import android.accessibilityservice.AccessibilityButtonController;
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
@@ -42,6 +43,10 @@ public class KindleAccessibilityService extends AccessibilityService {
     public static final String SOURCE_AUTHOR_KEY = "source_author_v1";
     public static final String SOURCE_DOCUMENT_KEY = "source_document_v1";
     public static final String READ_CLIPBOARD_EXTRA = "read_clipboard";
+    /** How Kindle pages are read; set in the app's Settings. Kindle must be reopened after a change. */
+    public static final String KINDLE_MODE_KEY = "kindle_capture_mode_v1";
+    public static final String KINDLE_MODE_SCREEN_READER = "screen_reader";
+    public static final String KINDLE_MODE_SCREENSHOTS = "screenshots";
 
     private static final String TAG = "KindleContext";
     private static final String LEGACY_TEXT_KEY = "latest_text";
@@ -79,7 +84,9 @@ public class KindleAccessibilityService extends AccessibilityService {
         @Override
         public void run() {
             ReadingSource source = activeSource();
-            if (source != null && !CHROME_PACKAGE.equals(source.packageName)) {
+            if (source != null && KINDLE_PACKAGE.equals(source.packageName) && kindleShots != null) {
+                kindleShots.poll();
+            } else if (source != null && !CHROME_PACKAGE.equals(source.packageName)) {
                 captureCurrentTree();
             }
             mainHandler.postDelayed(this, TEXT_POLL_MS);
@@ -91,10 +98,21 @@ public class KindleAccessibilityService extends AccessibilityService {
     private static final long BUTTON_DEBOUNCE_MS = 1_500;
     private static final long SETTLE_CAPTURE_MS = 800;
     private long lastButtonClick;
+    // When the poll last read prose from the reader on screen (0: not since the service started).
+    private long lastProseCaptureAt;
+    private static final long FRESH_CONTEXT_MS = 10_000;
     private AccessibilityButtonController accessibilityButtonController;
     private AccessibilityButtonController.AccessibilityButtonCallback accessibilityButtonCallback;
     private AccessibilityNodeInfo pendingCopyAction;
     private String pendingCopyPackage;
+    /** Non-null in screenshot mode: Kindle pages are kept as screenshots instead of tree text. */
+    private KindlePageShots kindleShots;
+    private final SharedPreferences.OnSharedPreferenceChangeListener modeListener =
+            (preferences, key) -> {
+                if (KINDLE_MODE_KEY.equals(key)) {
+                    applyKindleMode();
+                }
+            };
 
     private static final class MetadataCandidate {
         String title = "";
@@ -144,7 +162,12 @@ public class KindleAccessibilityService extends AccessibilityService {
                     captureChrome(source, root);
                     return;
                 }
-                captureCurrentTree(source, root);
+                if (KINDLE_PACKAGE.equals(source.packageName) && kindleShots != null) {
+                    prepareSource(source);
+                    kindleShots.readOnPress(() -> pressCopy(source, root));
+                    return;
+                }
+                captureCurrentTree(source, root, true);
                 captureSelectedText(source, root);
                 if (!copySelection(source, root)) {
                     openCaptureActivity(false);
@@ -158,6 +181,9 @@ public class KindleAccessibilityService extends AccessibilityService {
             }
         };
         accessibilityButtonController.registerAccessibilityButtonCallback(accessibilityButtonCallback);
+        getSharedPreferences(PREFS, MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(modeListener);
+        getSharedPreferences(PREFS, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(modeListener);
+        applyKindleMode();
         mainHandler.post(textPoll);
         Log.i(TAG, "Text-only service connected; use K to inspect captured prose");
     }
@@ -186,6 +212,10 @@ public class KindleAccessibilityService extends AccessibilityService {
         }
         cacheCopyAction(event, source);
         cacheSourceMetadata(event, source);
+        if (KINDLE_PACKAGE.equals(source.packageName) && kindleShots != null) {
+            kindleShots.onKindleEvent(event);
+            return;
+        }
         if (WRITE_TREE_DIAGNOSTICS) {
             String eventDescription = AccessibilityEvent.eventTypeToString(event.getEventType())
                     + " class=" + event.getClassName()
@@ -286,6 +316,15 @@ public class KindleAccessibilityService extends AccessibilityService {
     }
 
     private boolean copySelection(ReadingSource source, AccessibilityNodeInfo root) {
+        if (!pressCopy(source, root)) {
+            return false;
+        }
+        mainHandler.postDelayed(() -> openCaptureActivity(true), COPY_SETTLE_MS);
+        return true;
+    }
+
+    /** Presses the reader's own Copy for the current selection; the app reads the clipboard. */
+    private boolean pressCopy(ReadingSource source, AccessibilityNodeInfo root) {
         if (source.copyAction == null) {
             return false;
         }
@@ -297,7 +336,6 @@ public class KindleAccessibilityService extends AccessibilityService {
             clearPendingCopyAction();
             if (copied) {
                 Log.i(TAG, "Invoked cached " + source.label + " Copy action");
-                mainHandler.postDelayed(() -> openCaptureActivity(true), COPY_SETTLE_MS);
                 return true;
             }
             Log.i(TAG, source.label + " cached Copy action was no longer valid");
@@ -329,8 +367,6 @@ public class KindleAccessibilityService extends AccessibilityService {
                     + " but rejected ACTION_CLICK");
             return false;
         }
-
-        mainHandler.postDelayed(() -> openCaptureActivity(true), COPY_SETTLE_MS);
         return true;
     }
 
@@ -604,14 +640,30 @@ public class KindleAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo root = readingRoot();
         ReadingSource source = sourceFor(root == null ? null : root.getPackageName());
         if (source != null) {
-            captureCurrentTree(source, root);
+            captureCurrentTree(source, root, false);
         }
     }
 
-    private void captureCurrentTree(ReadingSource source, AccessibilityNodeInfo root) {
-        if (source == null || CHROME_PACKAGE.equals(source.packageName)
-                || KINDLE_PACKAGE.equals(source.packageName)
+    /**
+     * Reads the prose on screen into the rolling context. {@code onPress} is the K press: if the
+     * screen gives no prose then, the stored context is from some earlier screen (possibly another
+     * book) and is cleared, so the app shows "No surrounding context" instead of sending stale text.
+     */
+    private void captureCurrentTree(ReadingSource source, AccessibilityNodeInfo root,
+            boolean onPress) {
+        if (source == null || CHROME_PACKAGE.equals(source.packageName)) {
+            return;
+        }
+        if (KINDLE_PACKAGE.equals(source.packageName)) {
+            readKindleToolbarTitle(source, root);
+        }
+        if (KINDLE_PACKAGE.equals(source.packageName)
                 && !containsViewId(root, "/reader_view_bookmark_container")) {
+            if (onPress) {
+                prepareSource(source);
+                dropStaleContext(source, "the Kindle reader view (reader_view_bookmark_container)"
+                        + " was not found on screen");
+            }
             return;
         }
 
@@ -626,9 +678,14 @@ public class KindleAccessibilityService extends AccessibilityService {
         if (!looksLikeProse(text)) {
             Log.i(TAG, "No " + source.label + " prose; inspected " + text.length()
                     + " characters from " + nodeCount + " nodes");
+            if (onPress) {
+                dropStaleContext(source, "the screen had no prose (" + text.length()
+                        + " characters from " + nodeCount + " nodes)");
+            }
             return;
         }
 
+        lastProseCaptureAt = SystemClock.elapsedRealtime();
         String current = preferences.getString(CURRENT_TEXT_KEY, "");
         if (text.equals(current)) {
             saveMetadata(preferences, metadata, false);
@@ -875,6 +932,131 @@ public class KindleAccessibilityService extends AccessibilityService {
                 .putString(SOURCE_AUTHOR_KEY, "");
     }
 
+    /**
+     * Kindle shows the open book's title in its reader toolbar while the menu is up (books opened
+     * without tapping a library cover give no other title). Sideloaded files show their file name,
+     * often "Title -- Author -- Year -- Publisher -- isbn", with '_' standing in for '.'.
+     */
+    private void readKindleToolbarTitle(ReadingSource source, AccessibilityNodeInfo root) {
+        List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(
+                KINDLE_PACKAGE + ":id/command_bar_title_bottom");
+        if (nodes.isEmpty() || nodes.get(0).getText() == null) {
+            return;
+        }
+        String shown = nodes.get(0).getText().toString().trim();
+        if (shown.isEmpty() || shown.length() > 400) {
+            return;
+        }
+        String title = shown;
+        String author = "";
+        String[] parts = shown.split(" -- ");
+        if (parts.length >= 2) {
+            title = parts[0].trim();
+            author = parts[1].replace("_ ", ". ").trim();
+        }
+        prepareSource(source);
+        SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
+        if (title.equals(preferences.getString(SOURCE_TITLE_KEY, ""))) {
+            return;
+        }
+        preferences.edit()
+                .putString(SOURCE_TITLE_KEY, title)
+                .putString(SOURCE_AUTHOR_KEY, author)
+                .apply();
+        Log.i(TAG, "Kindle toolbar title: " + title + (author.isEmpty() ? "" : " by " + author));
+    }
+
+    /**
+     * Screen reader mode declares spoken feedback, which makes Kindle expose its page text (and turn
+     * off tap-to-turn). Screenshot mode declares generic feedback and reads pages from screenshots.
+     * Kindle checks only when it starts, so it must be reopened after a change.
+     */
+    private void applyKindleMode() {
+        boolean screenshots = KINDLE_MODE_SCREENSHOTS.equals(getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getString(KINDLE_MODE_KEY, KINDLE_MODE_SCREEN_READER));
+        AccessibilityServiceInfo info = getServiceInfo();
+        if (info != null) {
+            info.feedbackType = screenshots ? AccessibilityServiceInfo.FEEDBACK_GENERIC
+                    : AccessibilityServiceInfo.FEEDBACK_SPOKEN;
+            setServiceInfo(info);
+        }
+        if (screenshots && kindleShots == null) {
+            kindleShots = new KindlePageShots(this);
+        } else if (!screenshots && kindleShots != null) {
+            kindleShots.clear("screen reader mode");
+            kindleShots = null;
+        }
+        Log.i(TAG, "Kindle capture mode: " + (screenshots ? "screenshots" : "screen reader"));
+    }
+
+    // Used by KindlePageShots.
+    AccessibilityNodeInfo kindleReaderRoot() {
+        AccessibilityNodeInfo root = readingRoot();
+        return root != null && KINDLE_PACKAGE.contentEquals(String.valueOf(root.getPackageName()))
+                ? root : null;
+    }
+
+    boolean showsKindlePage(AccessibilityNodeInfo root) {
+        return containsViewId(root, "/reader_view_bookmark_container");
+    }
+
+    void readKindleTitle(AccessibilityNodeInfo root) {
+        readKindleToolbarTitle(sourceFor(KINDLE_PACKAGE), root);
+    }
+
+    /** Kindle left its reader (library, home): the next pages may be another book. */
+    void forgetKindleBook() {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putString(SOURCE_TITLE_KEY, "")
+                .putString(SOURCE_AUTHOR_KEY, "")
+                .apply();
+    }
+
+    /** Called by KindlePageShots once the pages are read; opens the app as a K press does. */
+    void finishKindlePress(String current, List<String> earlier, boolean copied, String problem) {
+        SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
+        JSONArray history = new JSONArray();
+        for (String page : earlier) {
+            history.put(page);
+        }
+        SharedPreferences.Editor editor = preferences.edit()
+                .putString(CURRENT_TEXT_KEY, current)
+                .putString(PREVIOUS_TEXT_KEY, earlier.isEmpty() ? "" : earlier.get(earlier.size() - 1))
+                .putString(HISTORY_TEXT_KEY, history.toString())
+                .putString(SELECTED_TEXT_KEY, "");
+        String pendingTitle = preferences.getString("pending_source_title_v1", "");
+        if (!pendingTitle.isEmpty()) {
+            editor.putString(SOURCE_TITLE_KEY, pendingTitle)
+                    .putString(SOURCE_AUTHOR_KEY, preferences.getString("pending_source_author_v1", ""))
+                    .remove("pending_source_title_v1")
+                    .remove("pending_source_author_v1");
+        }
+        editor.apply();
+        if (!problem.isEmpty()) {
+            Log.w(TAG, "K over Kindle: " + problem);
+        }
+        openCaptureActivity(copied);
+    }
+
+    private void dropStaleContext(ReadingSource source, String reason) {
+        SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
+        long age = SystemClock.elapsedRealtime() - lastProseCaptureAt;
+        if (lastProseCaptureAt != 0 && age < FRESH_CONTEXT_MS) {
+            // The poll read this screen moments ago; a selection toolbar can hide it on the press.
+            Log.i(TAG, "K over " + source.label + ": " + reason + "; using the capture from "
+                    + age + " ms ago");
+            return;
+        }
+        Log.w(TAG, "K over " + source.label + ": " + reason + "; dropping "
+                + countWords(preferences.getString(CURRENT_TEXT_KEY, ""))
+                + " stored words from \"" + preferences.getString(SOURCE_TITLE_KEY, "")
+                + "\" rather than sending them");
+        clearContext(preferences.edit())
+                .remove("pending_source_title_v1")
+                .remove("pending_source_author_v1")
+                .apply();
+    }
+
     private void prepareSource(ReadingSource source) {
         SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
         String previousSource = preferences.getString(SOURCE_PACKAGE_KEY, "");
@@ -898,6 +1080,10 @@ public class KindleAccessibilityService extends AccessibilityService {
     @Override
     public void onDestroy() {
         mainHandler.removeCallbacksAndMessages(null);
+        getSharedPreferences(PREFS, MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(modeListener);
+        if (kindleShots != null) {
+            kindleShots.clear("service stopped");
+        }
         clearPendingCopyAction();
         if (accessibilityButtonController != null && accessibilityButtonCallback != null) {
             accessibilityButtonController.unregisterAccessibilityButtonCallback(accessibilityButtonCallback);

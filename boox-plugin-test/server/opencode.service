@@ -14,6 +14,8 @@ WorkingDirectory=/var/lib/opencode
 # (/var/lib/opencode/.config/opencode/service.json).
 ExecStart=/usr/local/bin/opencode serve --service
 Environment=OPENCODE_DISABLE_AUTOUPDATE=1
+# Claude Code for the Claude Agent provider (installed by deploy.sh; not on the service's PATH).
+Environment=OPENCODE_CLAUDE_PATH=/var/lib/opencode/.local/bin/claude
 # The account's login shell is nologin; tools get bash.
 Environment=SHELL=/bin/bash
 Restart=on-failure

@@ -267,3 +267,10 @@ textarea.template { min-height: 270px; font-family: ui-monospace, monospace; fon
   main { padding-inline: 12px; }
   .chat-capture-presets { grid-template-columns: 1fr; }
 }
+
+/* Pasted images waiting to be sent. */
+.image-strip { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.image-strip figure { position: relative; margin: 0; }
+.image-strip img { display: block; max-width: 120px; max-height: 90px; border: 1px solid var(--paper-deep); border-radius: 4px; }
+.image-remove { position: absolute; top: 2px; right: 2px; padding: 0 6px; line-height: 1.4; font-size: 14px; }
+.message-images { margin: 6px 0 0; font-size: 12px; color: var(--muted); }

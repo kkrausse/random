@@ -53,10 +53,18 @@ export interface Session {
   outcome?: "succeeded" | "failed" | "interrupted";
 }
 
+/** An image sent with a prompt, as a `data:` URL (e.g. a pasted screenshot). */
+export interface ImageAttachment {
+  dataUrl: string;
+  name?: string;
+}
+
 export interface Message {
   id: string;
   role: "user" | "assistant";
   text: string;
+  /** User only: names of the images sent with the prompt. */
+  images?: string[];
   /** False while an assistant step is still running. User messages are always complete. */
   complete: boolean;
   created: number;
@@ -144,8 +152,11 @@ export interface ReadingClient {
   createSession: (options?: { model?: ModelRef; title?: string }) => Promise<Session>;
   getSession: (sessionId: string) => Promise<Session>;
   setModel: (sessionId: string, model: ModelRef) => Promise<void>;
-  /** Queues the prompt and returns at once; the reply arrives through `subscribe`. */
-  sendPrompt: (sessionId: string, text: string) => Promise<{ messageId: string }>;
+  /**
+   * Queues the prompt and returns at once; the reply arrives through `subscribe`. Images go with
+   * it as file attachments; the session's model must accept images.
+   */
+  sendPrompt: (sessionId: string, text: string, images?: ImageAttachment[]) => Promise<{ messageId: string }>;
   interrupt: (sessionId: string) => Promise<{ interrupted: boolean }>;
   listMessages: (sessionId: string) => Promise<Message[]>;
   /**
@@ -229,8 +240,11 @@ export function messagesFromApi(raw: SessionMessageInfo[]): Message[] {
   const messages: Message[] = [];
   for (const item of raw) {
     if (item.type === "user") {
+      const images = (item.files || []).filter((file) => file.mime.startsWith("image/"))
+        .map((file, index) => file.name || `image ${index + 1}`);
       messages.push({
-        id: item.id, role: "user", text: item.text || "", complete: true, created: item.time?.created || 0
+        id: item.id, role: "user", text: item.text || "", complete: true, created: item.time?.created || 0,
+        ...(images.length ? { images } : {})
       });
     } else if (item.type === "assistant") {
       const content = item.content || [];
@@ -549,8 +563,12 @@ export function createReadingClient(config: ConnectionConfig, options: ReadingCl
     }))),
     getSession: (sessionId) => call(async () => sessionFromApi(await api.session.get({ sessionID: sessionId }))),
     setModel: (sessionId, model) => call(() => api.session.switchModel({ sessionID: sessionId, model: apiModel(model) })),
-    sendPrompt: (sessionId, text) => call(async () => {
-      const queued = await api.session.prompt({ sessionID: sessionId, text });
+    sendPrompt: (sessionId, text, images) => call(async () => {
+      const files = (images || []).map((image, index) => ({
+        uri: image.dataUrl,
+        name: image.name || `image-${index + 1}`
+      }));
+      const queued = await api.session.prompt({ sessionID: sessionId, text, ...(files.length ? { files } : {}) });
       return { messageId: queued.id };
     }),
     interrupt: (sessionId) => call(async () => {

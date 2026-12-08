@@ -14,7 +14,7 @@
 set -eu
 
 HOST="${PALMA_SERVER_HOST:-your-pi}"
-VERSION="${OPENCODE_VERSION:-2.0.27}"
+VERSION="${OPENCODE_VERSION:-2.4.5}"
 # The checked-in address is a placeholder; pass the Pi's real Tailscale IPv4.
 ADDRESS="${PALMA_SERVER_ADDRESS:-100.64.0.10}"
 PORT="41137"
@@ -68,6 +68,13 @@ case "$(/usr/local/bin/opencode --version)" in
   *"v$VERSION") ;;
   *) echo "Installed OpenCode is not $VERSION" >&2; exit 1 ;;
 esac
+
+# Claude Code, which the Claude Agent provider runs (OpenCode's tools and permissions still apply).
+# Installed for the opencode user, under its home, where it updates itself. Signing in is a
+# one-time manual step (README, Claude).
+if [ ! -x "$OC_HOME/.local/bin/claude" ]; then
+  as_oc bash -c 'curl -fsSL https://claude.ai/install.sh | bash'
+fi
 
 as_oc git -C "$ROOT" init -q
 as_oc git -C "$ROOT" add .gitignore opencode.json AGENTS.md

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
+import type { ClipboardEvent as ReactClipboardEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import MarkdownIt from "markdown-it";
-import type { Message, Model, ModelRef, Session, SessionEvent, Usage } from "reading-context-client";
+import type { ImageAttachment, Message, Model, ModelRef, Session, SessionEvent, Usage } from "reading-context-client";
 import { newChatModel, openCodeClient } from "./api";
 import {
   DEFAULT_SETTINGS,
@@ -14,7 +14,57 @@ import type { Capture, PromptPreset, Settings } from "./common";
 import { clearDiagnostics, readDiagnostics, recordDiagnostic } from "./diagnostics";
 
 type Screen = "capture" | "sessions" | "chat" | "settings";
-type InitialPrompt = { sessionId: string; text: string; capture: Capture } | null;
+type InitialPrompt = { sessionId: string; text: string; capture: Capture | null; images: ImageAttachment[] } | null;
+
+// Longest side of a pasted image; larger screenshots are scaled down before sending.
+const MAX_IMAGE_SIDE = 2000;
+
+function readImage(file: File): Promise<ImageAttachment> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(image.width, image.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(image.width * scale);
+      canvas.height = Math.round(image.height * scale);
+      canvas.getContext("2d")!.drawImage(image, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      resolve({ dataUrl: canvas.toDataURL("image/png"), name: file.name || "pasted-image.png" });
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("Could not read the pasted image."));
+    };
+    image.src = url;
+  });
+}
+
+/** A paste with images (a screenshot) adds them; text pastes as usual. */
+function usePastedImages() {
+  const [images, setImages] = useState<ImageAttachment[]>([]);
+  const onPaste = (event: ReactClipboardEvent<HTMLTextAreaElement>) => {
+    const files = [...event.clipboardData.files].filter((file) => file.type.startsWith("image/"));
+    if (!files.length) return;
+    event.preventDefault();
+    void Promise.all(files.map(readImage)).then((read) => setImages((current) => [...current, ...read]));
+  };
+  return { images, setImages, onPaste };
+}
+
+/** Enter sends; Shift+Enter makes a new line. Enter that confirms an IME composition does neither. */
+function sendsOnEnter(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
+  return event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing;
+}
+
+function ImageStrip({ images, onRemove }: { images: ImageAttachment[]; onRemove: (index: number) => void }) {
+  if (!images.length) return null;
+  return <div className="image-strip">{images.map((image, index) =>
+    <figure key={index}>
+      <img src={image.dataUrl} alt={image.name} />
+      <button className="image-remove" title="Remove" onClick={() => onRemove(index)}>×</button>
+    </figure>)}</div>;
+}
 
 const markdown = new MarkdownIt({ html: false, linkify: true, typographer: true });
 markdown.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
@@ -94,16 +144,21 @@ function MessageView({ message }: { message: Message }) {
     {assistant
       ? <MarkdownContent text={message.text} />
       : <ReadingPromptMessage text={message.text} />}
+    {!assistant && message.images?.length
+      ? <p className="message-images">{message.images.length === 1 ? "1 image" : `${message.images.length} images`}: {message.images.join(", ")}</p>
+      : null}
   </article>;
 }
 
 function CaptureScreen({ settings, capture, onOpenChat, onBrowse }: {
   settings: Settings;
   capture: Capture | null;
-  onOpenChat: (sessionId: string, prompt: string) => void;
+  onOpenChat: (sessionId: string, prompt: string, images: ImageAttachment[]) => void;
   onBrowse: () => void;
 }) {
   const [question, setQuestion] = useState("");
+  const { images, setImages, onPaste } = usePastedImages();
+  const canAsk = Boolean(capture || images.length);
   const [status, setStatus] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -111,18 +166,20 @@ function CaptureScreen({ settings, capture, onOpenChat, onBrowse }: {
   const estimatedContextTokens = Math.ceil((capture?.surroundingContext.length || 0) / 4);
 
   const startChat = async (nextQuestion: string) => {
-    if (!capture || !nextQuestion.trim() || submitting) return;
+    if (!canAsk || !nextQuestion.trim() || submitting) return;
     setSubmitting(true);
     setStatus("Starting chat...");
     void recordDiagnostic("chat-create-start", {
       model: `${settings.modelProvider}/${settings.modelId}`,
       variant: settings.modelVariant || null,
-      promptLength: nextQuestion.length
+      promptLength: nextQuestion.length,
+      images: images.length
     });
     try {
       const session = await openCodeClient(settings).createSession({ model: newChatModel(settings) });
       void recordDiagnostic("chat-create-success", { sessionId: session.id });
-      onOpenChat(session.id, buildPrompt(settings.messageTemplate, capture, nextQuestion));
+      // With only an image (nothing selected on the page), send the question by itself.
+      onOpenChat(session.id, capture ? buildPrompt(settings.messageTemplate, capture, nextQuestion) : nextQuestion, images);
     } catch (error) {
       void recordDiagnostic("chat-create-error", { message: errorMessage(error) });
       setSubmitting(false);
@@ -141,14 +198,20 @@ function CaptureScreen({ settings, capture, onOpenChat, onBrowse }: {
     <div className="eyebrow">Quick questions</div>
     <div className="button-grid">
       {settings.promptPresets.map((preset, index) =>
-        <button className="primary" disabled={!capture || submitting} key={index}
+        <button className="primary" disabled={!canAsk || submitting} key={index}
           onClick={() => void startChat(preset.prompt)}>{preset.label}</button>)}
     </div>
     <label><span>Your question</span>
       <textarea value={question} disabled={submitting} onChange={(event) => setQuestion(event.target.value)}
-        autoFocus placeholder="What do you want to understand?" />
+        onPaste={onPaste} autoFocus placeholder="What do you want to understand? (Paste a screenshot here too.)"
+        onKeyDown={(event) => {
+          if (!sendsOnEnter(event)) return;
+          event.preventDefault();
+          void startChat(question);
+        }} />
     </label>
-    <button className="primary" disabled={!capture || submitting} onClick={() => void startChat(question)}>Start chat</button>
+    <ImageStrip images={images} onRemove={(index) => setImages((current) => current.filter((_, i) => i !== index))} />
+    <button className="primary" disabled={!canAsk || submitting} onClick={() => void startChat(question)}>Start chat</button>
     <p className="status">{status}</p>
     <button className="secondary" onClick={onBrowse}>Browse shared chats</button>
   </>;
@@ -212,6 +275,7 @@ function ChatScreen({ settings, capture, sessionId, initialPrompt, onPromptSent,
   const [usage, setUsage] = useState<Usage | null>(null);
   const [status, setStatus] = useState("Loading...");
   const [reply, setReply] = useState("");
+  const { images: replyImages, setImages: setReplyImages, onPaste: onReplyPaste } = usePastedImages();
   const [waiting, setWaiting] = useState(Boolean(initialPrompt));
   const client = useMemo(() => openCodeClient(settings), [settings]);
   const streamReady = useRef<Promise<unknown>>(Promise.resolve());
@@ -358,7 +422,7 @@ function ChatScreen({ settings, capture, sessionId, initialPrompt, onPromptSent,
     void Promise.race([
       streamReady.current,
       new Promise<void>((resolve) => setTimeout(resolve, 5000))
-    ]).then(() => client.sendPrompt(sessionId, initialPrompt.text))
+    ]).then(() => client.sendPrompt(sessionId, initialPrompt.text, initialPrompt.images))
       .then((queued) => {
         pendingPrompt.current = queued.messageId;
         if (!active) return;
@@ -378,20 +442,23 @@ function ChatScreen({ settings, capture, sessionId, initialPrompt, onPromptSent,
     const text = (override || reply).trim();
     if (!text || waiting) return;
     const selectedCapture = capture;
+    const images = replyImages;
     setWaiting(true);
     setStatus(selectedCapture ? "Sending with highlight..." : "Sending...");
     void recordDiagnostic("reply-prompt-start", {
       sessionId,
       promptLength: text.length,
-      includesHighlight: Boolean(selectedCapture)
+      includesHighlight: Boolean(selectedCapture),
+      images: images.length
     });
     try {
       await Promise.race([streamReady.current, new Promise<void>((resolve) => setTimeout(resolve, 5000))]);
       const queued = await client.sendPrompt(sessionId,
-        selectedCapture ? buildHighlightPrompt(selectedCapture.highlight, text) : text);
+        selectedCapture ? buildHighlightPrompt(selectedCapture.highlight, text) : text, images);
       pendingPrompt.current = queued.messageId;
       void recordDiagnostic("reply-prompt-accepted", { sessionId });
       setReply("");
+      setReplyImages([]);
       if (selectedCapture) onClearCapture(selectedCapture);
       await refreshMessages();
     } catch (error) {
@@ -429,7 +496,9 @@ function ChatScreen({ settings, capture, sessionId, initialPrompt, onPromptSent,
   }
 
   const composerKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) void sendReply();
+    if (!sendsOnEnter(event)) return;
+    event.preventDefault();
+    void sendReply();
   };
 
   return <>
@@ -444,8 +513,10 @@ function ChatScreen({ settings, capture, sessionId, initialPrompt, onPromptSent,
             onClick={() => void sendReply(preset.prompt)}>{preset.label}</button>)}
       </div></div>
       <textarea value={reply} disabled={waiting} onChange={(event) => setReply(event.target.value)}
-        onKeyDown={composerKeyDown} autoFocus
+        onKeyDown={composerKeyDown} onPaste={onReplyPaste} autoFocus
         placeholder={capture ? "Ask about this highlight or continue the conversation..." : "Continue the conversation..."} />
+      <ImageStrip images={replyImages}
+        onRemove={(index) => setReplyImages((current) => current.filter((_, i) => i !== index))} />
       <div id="chat-capture"><section className="chat-capture-card">
         <div className="eyebrow">Including new highlight</div>
         {capture ? <blockquote>{capture.highlight}</blockquote> : <p className="empty-capture">No new passage selected.</p>}
@@ -686,9 +757,9 @@ function App() {
       setInitialPrompt(null);
     }
   };
-  const openChat = (id: string, prompt?: string) => {
+  const openChat = (id: string, prompt?: string, images: ImageAttachment[] = []) => {
     setSessionId(id);
-    setInitialPrompt(prompt && capture ? { sessionId: id, text: prompt, capture } : null);
+    setInitialPrompt(prompt && (capture || images.length) ? { sessionId: id, text: prompt, capture, images } : null);
     setScreen("chat");
   };
 
@@ -698,7 +769,7 @@ function App() {
   else if (screen === "settings") content = <SettingsScreen settings={settings} onSave={setSettings} />;
   else if (screen === "chat" && sessionId) content = <ChatScreen settings={settings} capture={capture}
     sessionId={sessionId} initialPrompt={initialPrompt} onPromptSent={() => {
-      if (initialPrompt) setCapture((current) => current === initialPrompt.capture ? null : current);
+      if (initialPrompt?.capture) setCapture((current) => current === initialPrompt.capture ? null : current);
       setInitialPrompt(null);
     }}
     onClearCapture={(used) => setCapture((current) => current === used ? null : current)}
